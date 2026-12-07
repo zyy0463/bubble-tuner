@@ -69,7 +69,8 @@
     box-shadow:0 8px 24px rgba(120,90,100,.08), inset 0 1px 0 rgba(255,255,255,.85);
     display:flex; align-items:center; justify-content:center;
     padding:36px 18px; overflow:hidden;   /* 自定义轮廓的耳朵会顶出去，多留点余量 */
-    transition:background .15s ease;
+    /* ★ v805 · 这里原来有 transition:background .15s —— 拖动底色/亮度滑条时
+       每一帧都会重新起一次过渡，等于逼着整块预览区每帧重绘一遍。底色是瞬切，不需要过渡。 */
   }
   /* 预览底纹（约定：只铺在预览区**底部**，斑点或格子两选一）
      满屏那三个白点是"雾"，需求是在底部加纹理才看得出气泡边缘压在哪。
@@ -215,6 +216,9 @@
   .row .val{ font-variant-numeric:tabular-nums; color:#a2959b; font-size:11.5px; flex:0 0 auto; }
   input[type=range]{
     -webkit-appearance:none; appearance:none; width:100%; height:22px; background:transparent; cursor:pointer;
+    /* ★ v805 · 手指横着拖＝拖滑条，不是滚页面。不给这条，安卓会先把横向手势当滚动候选，
+       滑条就和页面滚动抢手势，表现是一跳一跳、上面预览也不跟手。竖着滑仍然滚页面。 */
+    touch-action:pan-y;
   }
   input[type=range]::-webkit-slider-runnable-track{
     height:4px; border-radius:999px;
@@ -370,8 +374,11 @@
     position:fixed; left:0; right:0; bottom:0; z-index:70;
     display:flex; gap:6px;
     padding:6px 10px calc(var(--safe-bottom) + 6px);
-    background:rgba(253,249,250,.95);
-    -webkit-backdrop-filter:blur(16px); backdrop-filter:blur(16px);
+    /* ★ v805 · 这里原来挂着一层 backdrop-filter:blur(16px)。底栏是 position:fixed、
+       整条横在视口底部，手指一拖滑条它每帧都要重新回采一次背后的内容再糊一遍 ——
+       安卓 WebView 上就是「手指拖滑条卡顿、上面预览不跟手」的老毛病（和预览区那次同根）。
+       底色本来就 95% 不透明，糊不糊肉眼几乎没差，直接改实色。 */
+    background:#fdf9fa;
     box-shadow:0 -6px 22px rgba(120,90,100,.09);
     border-top:1px solid rgba(255,255,255,.85);
   }
@@ -507,14 +514,9 @@
     pointer-events:none; border-radius:3px;
   }
 
-  /* ══════════ 使用 / 保存 / 气泡库 ══════════ */
-  .use-bar{
-    margin-top:4px; padding:14px; border-radius:16px;
-    background:var(--card); border:1px solid rgba(255,255,255,.9);
-    box-shadow:0 4px 18px rgba(120,90,100,.06);
-    display:flex; flex-direction:column; gap:11px;
-  }
-  .use-bar .sec{ display:flex; flex-direction:column; gap:7px; }
+  /* ══════════ 保存到气泡库（跟在「导出整套」下面，裸按钮、不要白框） ══════════ */
+  /* .panel 自己是 flex + gap:10px，间距交给它，这里只兜个边 */
+  .save-bar{ margin:2px 0 0; padding:0; background:none; border:0; box-shadow:none; }
   .bub-grid{ display:grid; grid-template-columns:repeat(2,1fr); gap:10px; }
   .bub-item{
     position:relative; border-radius:12px; overflow:hidden; cursor:pointer;
@@ -862,13 +864,6 @@
     </div>
   </details>
 
-  <!-- 7 · 使用 / 保存 / 气泡库（放在最下面） -->
-  <div class="use-bar" id="useBar">
-    <div class="btn-row">
-      <button class="btn" id="saveBubble" type="button">保存到气泡库</button>
-    </div>
-  </div>
-
   <!-- 6 · 导出 -->
   <details>
     <summary>导出整套（代码 + 素材）<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 6l6 6-6 6"/></svg></summary>
@@ -884,6 +879,11 @@
       </div>
     </div>
   </details>
+
+  <!-- 7 · 保存到气泡库（挪到「导出整套」下面；外面不要白框，就一个裸按钮） -->
+  <div class="save-bar" id="useBar">
+    <button class="btn" id="saveBubble" type="button">保存到气泡库</button>
+  </div>
 
 </main>
 
@@ -1132,10 +1132,17 @@
     if (el.style.getPropertyValue("--p") !== v) el.style.setProperty("--p", v);
   }
 
-  let rafId = 0, cssTimer = 0;
+  let rafId = 0, cssTimer = 0, lastRenderAt = 0;
+  /* ★ v805 · 手指是否正按在滑条上（自定义触摸拖动用；声明放前面，scheduleRender 要读） */
+  let slideOn = false, slideEl = null, slidePid = null;
+  function renderNow(){ lastRenderAt = performance.now(); render(); }
   function scheduleRender(){
+    /* ★★ v805 · 手指按在滑条上时**别等 rAF**。安卓在触摸手势/滚动里会压 rAF 的回调，
+       等它就变成一帧一帧地跳（她说「上面的预览不跟着动」就是这个）。这里直接同步渲染，
+       只用 12ms 闸门收一下频率，避免 120Hz 的触摸事件把主线程堆死。 */
+    if (slideOn && performance.now() - lastRenderAt >= 12){ rafId = 0; renderNow(); return; }
     if (rafId) return;
-    rafId = requestAnimationFrame(() => { rafId = 0; render(); });
+    rafId = requestAnimationFrame(() => { rafId = 0; renderNow(); });
   }
   function scheduleCss(){
     clearTimeout(cssTimer);
@@ -1440,6 +1447,57 @@ ${shadows || "    none"};
   bindItemRange("imBri","bri");
   bindItemRange("imSat","sat");
   bindItemRange("imHue","hue");
+
+  /* ══════════ ★ v805 · 手指拖滑条（换成自定义拖动）══════════
+     安卓上原生 range 的触摸拖动会先和页面滚动抢手势：手指左右滑，浏览器先当「可能是滚页面」，
+     等判定完才轮到滑条，于是滑条一跳一跳、上面的预览也不跟手（鼠标没这套手势判定，所以丝滑）。
+     做法：手指/触控笔按下时就自己接管（鼠标仍然走原生），按 x 位置直接算值，
+     每次移动立刻写值 + 派发 input；松手补一次 change（色盘那几个滑条靠 change 收尾）。
+     竖着滑还是滚页面 —— CSS 那边给了 touch-action:pan-y。 */
+  function rangeValAt(el, clientX){
+    const r = el.getBoundingClientRect();
+    const lo = isNaN(parseFloat(el.min)) ? 0 : parseFloat(el.min);
+    const hi = isNaN(parseFloat(el.max)) ? 100 : parseFloat(el.max);
+    const step = Math.abs(parseFloat(el.step)) || 1;
+    let t = r.width > 0 ? (clientX - r.left) / r.width : 0;
+    t = Math.max(0, Math.min(1, t));
+    let v = lo + t * (hi - lo);
+    v = lo + Math.round((v - lo) / step) * step;
+    v = Math.max(lo, Math.min(hi, v));
+    const dec = (String(step).split(".")[1] || "").length;
+    return dec ? v.toFixed(dec) : String(Math.round(v));
+  }
+  function slideSet(el, clientX){
+    const v = rangeValAt(el, clientX);
+    if (el.value === v) return;
+    el.value = v;
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  document.addEventListener("pointerdown", (e) => {
+    const el = e.target;
+    if (!el || el.type !== "range" || e.pointerType === "mouse") return;
+    e.preventDefault();                 /* 拦住原生拖动，否则它和我们的写值会互相抢 */
+    slideOn = true; slideEl = el; slidePid = e.pointerId;
+    document.documentElement.style.setProperty("-webkit-user-select", "none");
+    try { el.setPointerCapture(e.pointerId); } catch (_) {}
+    lastRenderAt = 0;                   /* 按下第一下立刻出效果 */
+    slideSet(el, e.clientX);
+  }, true);
+  document.addEventListener("pointermove", (e) => {
+    if (!slideOn || e.pointerId !== slidePid) return;
+    e.preventDefault();
+    slideSet(slideEl, e.clientX);
+  }, true);
+  function slideEnd(e){
+    if (!slideOn || (e && slidePid != null && e.pointerId !== slidePid)) return;
+    const el = slideEl;
+    slideOn = false; slideEl = null; slidePid = null;
+    document.documentElement.style.removeProperty("-webkit-user-select");
+    try { el.releasePointerCapture(e.pointerId); } catch (_) {}
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+  document.addEventListener("pointerup", slideEnd, true);
+  document.addEventListener("pointercancel", slideEnd, true);
 
   /* ══════════ 色盘（v776：替掉原生取色器）══════════
      色轮 = 色相(角度) × 饱和(半径)，下面再拆「明暗 / 饱和」两条；
@@ -3251,7 +3309,7 @@ ${shadows || "    none"};
     return { bytes: new TextEncoder().encode(decodeURIComponent(url.slice(i + 1))), mime };
   }
 
-  const TUNER_VER = "v803";
+  const TUNER_VER = "v805";
   function extOfMime(mime){
     if (/jpe?g/i.test(mime || "")) return "jpg";
     if (/webp/i.test(mime || "")) return "webp";
