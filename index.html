@@ -1,0 +1,3946 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>Bubble Tuner · 气泡调参器</title>
+<style>
+  :root{
+    --ink:#3c3a3b; --sub:#8b8589; --line:#ece4e6;
+    --pink:#e0aaa2; --pink2:#ff8fb1; --paper:#fbf8f9;
+    --card:#ffffff;
+    --stage-h:262px;          /* 固定预览区高度（含标题）；自定义轮廓的耳朵要往上顶 */
+  }
+  *{ box-sizing:border-box; margin:0; padding:0; -webkit-tap-highlight-color:transparent; }
+  [hidden]{ display:none !important; }
+  body{
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+    color:var(--ink);
+    background:radial-gradient(120% 60% at 50% -10%, #fff 0%, #fdf8f9 42%, #f7f0f2 100%);
+    min-height:100%;
+  }
+  /* 全站浅水印：Lydia。——用的是真 DOM 平铺，不是 SVG 背景（SVG data URI 在这台 Edge 上压根没渲染出来，实测过） */
+  .qm-wm{
+    position:fixed; inset:0; z-index:60; pointer-events:none; overflow:hidden;
+    display:grid; grid-template-columns:repeat(auto-fill, 186px); grid-auto-rows:148px;
+    justify-content:start; align-content:start;
+  }
+  .qm-wm span{
+    display:flex; align-items:center; justify-content:center;
+    font-family:Georgia,"Times New Roman",serif; font-size:12px; letter-spacing:1.4px;
+    color:rgba(111,96,104,.075); transform:rotate(-20deg); user-select:none;
+  }
+
+  /* ══ 预览区：fixed 钉死在视口顶部，往下滑永远看得见 ══ */
+  .stage{
+    position:fixed; top:0; left:0; right:0; z-index:30;
+    height:calc(var(--stage-h) + env(safe-area-inset-top));
+    padding:calc(env(safe-area-inset-top) + 8px) 14px 12px;
+    /* 这里原来挂着一层 backdrop-filter:blur(10px)。整块预览区是 position:fixed 的，
+       底下每动一下它都要重新取一次背景再糊一遍，安卓 WebView 上就是滑条的卡顿元凶。
+       本来底色就有 96%~99% 不透明，糊不糊肉眼几乎没差，直接改成实色。 */
+    background:linear-gradient(180deg, #fdf9fa 0%, #fdf9fa 70%, rgba(253,249,250,.97) 100%);
+    box-shadow:0 10px 24px rgba(120,90,100,.06);
+    /* ★ v802 · 顶栏高度不再固定 ⇒ 预览区用 flex 吃掉剩下的高度 */
+    display:flex; flex-direction:column;
+  }
+  /* ★★ v802 · 原来 height:18px 写死，而里面 .chip 有 33px 高 ⇒「镜面」垂下去 15px，
+     正好压在预览框上沿。改成高度自适应 + 居中，预览区用 flex 让位。 */
+  .stage-head{ display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:8px; min-height:18px; }
+  .stage-head h1{ flex:0 0 auto; }
+  .stage-head .chip{ padding:4px 10px; font-size:11.5px; }
+  /* 嵌在 live 页浮层里时，左上角是壳的「‹ 返回」，标题给它让 46px */
+  body.embedded .stage-head{ padding-left:46px; }
+  .stage-head h1{ font-size:12.5px; font-weight:600; letter-spacing:.02em; color:#6f686c; }
+  .stage-head span{ font-size:10.5px; color:var(--sub); }
+  .stage-inner{
+    position:relative; flex:1 1 auto; min-height:0; border-radius:16px;
+    background:
+      linear-gradient(135deg, rgba(255,255,255,.10), rgba(255,255,255,0) 55%),
+      var(--stage-bg, #fbf6f8);
+    border:1px solid rgba(255,255,255,.7);
+    box-shadow:0 8px 24px rgba(120,90,100,.08), inset 0 1px 0 rgba(255,255,255,.85);
+    display:flex; align-items:center; justify-content:center;
+    padding:36px 18px; overflow:hidden;   /* 自定义轮廓的耳朵会顶出去，多留点余量 */
+    transition:background .15s ease;
+  }
+  /* 预览底纹（约定：只铺在预览区**底部**，斑点或格子两选一）
+     满屏那三个白点是"雾"，需求是在底部加纹理才看得出气泡边缘压在哪。
+     用遮罩让它从下往上淡出，不是硬切一条线。 */
+  .stage-inner::before{
+    content:""; position:absolute; left:0; right:0; bottom:0; height:66.7%;   /* v779 约定：盖到整个预览区从下往上 2/3，否则够不到气泡底 */
+    pointer-events:none; transition:opacity .15s ease;
+    -webkit-mask-image:linear-gradient(to top, #000 6%, rgba(0,0,0,.55) 52%, transparent 100%);
+            mask-image:linear-gradient(to top, #000 6%, rgba(0,0,0,.55) 52%, transparent 100%);
+  }
+  .stage-inner[data-dots="dot"]::before{
+    opacity:var(--dots, .8);
+    /* 纯白点在浅粉底上只差 4 个亮度值，几乎看不见 ⇒ 用裸粉灰的深点，浅底深底都立得住 */
+    background-image:radial-gradient(circle, rgba(196,176,186,.62) 0 1.6px, transparent 2.2px);
+    background-size:13px 13px;
+  }
+  .stage-inner[data-dots="grid"]::before{
+    opacity:calc(var(--dots, .62) * .8);
+    background-image:
+      linear-gradient(rgba(255,255,255,.8) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255,255,255,.8) 1px, transparent 1px);
+    background-size:17px 17px;
+  }
+  .stage-inner[data-dots="off"]::before{ opacity:0; background-image:none; }
+  /* 临时底图（上传的底图）：盖在底色上、气泡下面 */
+  .stage-photo{
+    position:absolute; inset:0; z-index:0; border-radius:inherit;
+    background-size:cover; background-position:center; background-repeat:no-repeat;
+    pointer-events:none;
+  }
+
+  /* ★ v794 · 预览左侧头像（只影响预览构图，不进「使用」参数） */
+  .pv-avatar{
+    position:absolute; left:10px; top:50%; transform:translateY(-50%);
+    width:34px; height:34px; border-radius:50%; object-fit:cover; z-index:1;
+    box-shadow:0 8px 18px rgba(24,46,67,.14); background:#eee6ea;
+    pointer-events:none;
+  }
+
+  /* ══ 气泡 ══ */
+  .bubble{
+    position:relative; z-index:1;
+    width:min(72%, 320px);
+    /* 行数不同气泡该不一样高：一行扁、三行方。
+       之前写死 min-height:88px，把 1 行和 2 行一起顶成同样高度了。 */
+    min-height:var(--pv-min, 76px);
+    padding:13px 17px;
+    font-size:13.5px; line-height:1.6;
+    color:#35413A;
+    display:flex; align-items:center;
+    isolation:isolate;
+  }
+  /* 预览行数 → 气泡高度档位（1 行最扁，3 行最方） */
+  .bubble[data-lines="1"]{ --pv-min:52px; }
+  .bubble[data-lines="2"]{ --pv-min:76px; }
+  .bubble[data-lines="3"]{ --pv-min:100px; }
+  /* ★ v794 · 镜面：轮廓/形状/素材层整体左右翻转，文字层不跟着翻（否则字是反的）。
+     给每一层单独 scaleX(-1)，层内元素自己的 rotate 会一起正确翻转。 */
+  /* ★★ v802 · 不翻 .b-fill：它带 filter(blur) 与 box-shadow，加 transform 会提升合成层、
+     重新采样，边缘多 1~2px 毛边（点镜面气泡右边「凸出来一点」）。壳是对称的，翻它没收益。 */
+  .bubble.mirror .b-svg,
+  .bubble.mirror .b-clip,
+  .bubble.mirror .b-deco,
+  .bubble.mirror .b-mul,
+  .bubble.mirror .b-float{ transform:scaleX(-1); }
+  .bubble.mirror .b-svg{ transform-origin:50% 50%; }
+  .bubble.mirror.squishy .b-fill{ transform:scaleX(-1); }
+  /* 壳：背景 / 边框 / 内外阴影 / 背景模糊 / 边缘雾化 */
+  .b-fill{
+    position:absolute; inset:0; z-index:0;
+    border-radius:inherit; pointer-events:none;
+    /* 这里曾经有 filter/inset 的 transition —— 拖「边缘雾化」时每帧都在补间重绘模糊层，
+       手机上就是它把滑条拖成 PPT 的，删掉。 */
+  }
+  /* 形状层：按气泡圆角裁剪（形状不出气泡） */
+  .b-clip{
+    position:absolute; inset:0; z-index:0;
+    border-radius:inherit; overflow:hidden; pointer-events:none;
+  }
+  /* 正片叠底层：只裁不改色 —— 必须 z-index:auto（一给 z-index 就自成独立组，
+     素材就只跟空气混合，正片叠底会失效，实测验证过） */
+  .b-mul{
+    position:absolute; inset:0;
+    border-radius:inherit; overflow:hidden; pointer-events:none;
+  }
+  /* 素材层：**不裁剪**，素材可以露到气泡外面，但坐标仍锁在气泡上 */
+  .b-float{
+    position:absolute; inset:0; z-index:2;
+    pointer-events:none;
+  }
+  .b-float.over{ z-index:4; }        /* 盖到文字上面 */
+  .b-text{
+    position:relative; z-index:3; width:100%;
+    pointer-events:none;
+    transition:color .12s ease, opacity .12s ease;
+  }
+  /* 形状色块层：**不裁剪**，能拖到气泡外面去 */
+  .b-deco{ position:absolute; inset:0; z-index:1; pointer-events:none; }
+  .b-deco .deco-shape{ pointer-events:auto; }
+  .b-deco svg{ display:block; width:100%; height:100%; overflow:visible; }
+  .deco-shape{ position:absolute; pointer-events:auto; cursor:grab; touch-action:none; }
+  .deco-shape.dragging{ cursor:grabbing; }
+  .deco-shape.active{ outline:1px dashed rgba(224,170,162,.75); outline-offset:1px; }
+  .shape-dot{
+    display:inline-flex; align-items:center; gap:6px;
+    border:1px solid #f0e7ea; background:#fdfafb; color:#6e666a;
+    font-size:11.5px; padding:5px 10px 5px 6px; border-radius:999px; cursor:pointer;
+  }
+  .shape-dot i{ width:15px; height:15px; display:block; border:1px solid rgba(0,0,0,.04); }
+  .shape-dot.on{ border-color:var(--pink); box-shadow:0 0 0 2px rgba(224,170,162,.16); }
+  .deco-img{
+    position:absolute; cursor:grab; touch-action:none;
+    max-width:none; user-select:none; -webkit-user-drag:none;
+    pointer-events:auto;
+    border-radius:2px;
+  }
+  .deco-img.dragging{ cursor:grabbing; }
+
+  /* ══ 控制面板 ══ */
+  .panel{
+    padding:calc(var(--stage-h) + env(safe-area-inset-top) + 14px) 14px calc(env(safe-area-inset-bottom) + 96px);
+    display:flex; flex-direction:column; gap:10px;
+  }
+  details{
+    background:var(--card); border-radius:16px;
+    box-shadow:0 4px 18px rgba(120,90,100,.06);
+    border:1px solid rgba(255,255,255,.9);
+    overflow:hidden;
+  }
+  summary{
+    list-style:none; cursor:pointer;
+    display:flex; align-items:center; justify-content:space-between;
+    padding:14px 16px; font-size:13.5px; font-weight:600; color:#5d565a;
+  }
+  summary::-webkit-details-marker{ display:none; }
+  summary .chev{ width:16px; height:16px; opacity:.45; transition:transform .2s ease; }
+  details[open] summary .chev{ transform:rotate(90deg); }
+  .body{ padding:0 16px 16px; display:flex; flex-direction:column; gap:11px; }
+
+  .row{ display:flex; flex-direction:column; gap:6px; }
+  .row .lab{ display:flex; align-items:center; justify-content:space-between; font-size:12px; color:#777074; gap:8px; }
+  .row .lab b{ font-weight:600; color:#5d565a; }
+  .row .val{ font-variant-numeric:tabular-nums; color:#a2959b; font-size:11.5px; flex:0 0 auto; }
+  input[type=range]{
+    -webkit-appearance:none; appearance:none; width:100%; height:22px; background:transparent; cursor:pointer;
+  }
+  input[type=range]::-webkit-slider-runnable-track{
+    height:4px; border-radius:999px;
+    background:linear-gradient(90deg, var(--pink) 0 var(--p,50%), #eee6e9 var(--p,50%) 100%);
+  }
+  input[type=range]::-webkit-slider-thumb{
+    -webkit-appearance:none; width:18px; height:18px; margin-top:-7px; border-radius:50%;
+    background:#fff; border:1.5px solid var(--pink);
+    box-shadow:0 2px 6px rgba(200,150,160,.35);
+  }
+  input[type=range]::-moz-range-track{ height:4px; border-radius:999px; background:#eee6e9; }
+  input[type=range]::-moz-range-thumb{ width:16px; height:16px; border-radius:50%; background:#fff; border:1.5px solid var(--pink); }
+
+  .inline{ display:flex; align-items:center; gap:10px; }
+  .inline > .lab{ flex:1; }
+  input[type=color]{
+    -webkit-appearance:none; appearance:none; width:38px; height:30px; padding:0;
+    border:1px solid var(--line); border-radius:9px; background:none; cursor:pointer; flex:0 0 auto;
+  }
+  input[type=color]::-webkit-color-swatch-wrapper{ padding:3px; }
+  input[type=color]::-webkit-color-swatch{ border:none; border-radius:6px; }
+
+  /* ══════════ 色盘（v776：原生取色器太随机，换成色轮 + 明暗/饱和 + 最近用过）══════════ */
+  .swatch{
+    -webkit-appearance:none; appearance:none; width:38px; height:30px; padding:0;
+    border:1px solid #e5d9dd; border-radius:9px; cursor:pointer; flex:0 0 auto;
+    background:var(--sw-c, #fff);
+    box-shadow:inset 0 0 0 2px rgba(255,255,255,.92), 0 1px 4px rgba(120,90,100,.14);
+  }
+  .swatch:active{ transform:scale(.94); }
+
+  .pickr{
+    position:fixed; z-index:200; left:50%; transform:translateX(-50%);
+    width:min(300px, calc(100vw - 32px));
+    /* 落在预览区下面 —— 改色时气泡要看得见，别盖住它 */
+    top:calc(env(safe-area-inset-top) + var(--stage-h) + 8px);
+    max-height:calc(100vh - var(--stage-h) - 20px); overflow-y:auto;
+    padding:12px 14px 11px; border-radius:18px;
+    background:rgba(255,255,255,.985);
+    box-shadow:0 18px 50px rgba(90,60,72,.22), 0 0 0 1px rgba(255,255,255,.9);
+    display:flex; flex-direction:column; gap:8px;
+  }
+  .pickr[hidden]{ display:none !important; }
+  .pickr-head{ display:flex; align-items:center; justify-content:space-between; }
+  .pickr-title{ font-size:12.5px; font-weight:600; color:#5d565a; }
+  .pickr-x{
+    border:none; background:rgba(240,233,236,.9); width:24px; height:24px; border-radius:50%;
+    font-size:14px; line-height:24px; color:#8b7f84; cursor:pointer; padding:0;
+  }
+  .pickr-wheel{ position:relative; width:210px; height:210px; margin:2px auto 0; }
+  .pickr-wheel canvas{ width:210px; height:210px; border-radius:50%; display:block; cursor:crosshair; touch-action:none; }
+  .pickr-dot{
+    position:absolute; width:14px; height:14px; border-radius:50%; pointer-events:none;
+    border:2px solid #fff; box-shadow:0 0 0 1px rgba(60,50,55,.35), 0 2px 5px rgba(0,0,0,.18);
+    transform:translate(-50%,-50%);
+  }
+  .pickr-hex{ display:flex; align-items:center; gap:8px; }
+  .pickr-hex i{ width:28px; height:26px; border-radius:7px; border:1px solid #e9dfe3; display:block; flex:0 0 auto; }
+  .pickr-hex input{
+    flex:1; border:1px solid #efe5e8; border-radius:9px; padding:6px 9px;
+    font:inherit; font-size:12px; color:#5d565a; background:#fdfafb; text-transform:lowercase;
+  }
+  .pickr-hist{ display:flex; gap:6px; flex-wrap:wrap; min-height:26px; align-items:center; }
+  .pickr-hist .pk-h{
+    width:24px; height:24px; border-radius:7px; border:1px solid rgba(0,0,0,.06); cursor:pointer;
+    box-shadow:inset 0 0 0 1.5px rgba(255,255,255,.9); padding:0;
+  }
+  .pickr-hist .pk-hint{ font-size:11px; color:#b3a6ab; }
+
+  select{
+    appearance:none; -webkit-appearance:none; width:100%;
+    padding:9px 12px; font-size:13px; color:#4d4749;
+    background:#fbf7f9 url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23b9a8ae' stroke-width='2.4'><path d='M6 9l6 6 6-6'/></svg>") no-repeat right 12px center;
+    border:1px solid #f0e7ea; border-radius:10px; padding-right:32px;
+  }
+
+  .chip-row{ display:flex; flex-wrap:wrap; gap:8px; }
+  /* 预览底色六个快捷色：三列两行，别让「近黑」孤零零掉下去 */
+  #bgChips{ display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
+  #bgChips .chip{ text-align:center; padding:8px 4px; }
+  .chip{
+    border:1px solid #f0e7ea; background:#fdfafb; color:#6e666a;
+    font-size:12px; padding:7px 12px; border-radius:999px; cursor:pointer;
+    transition:all .15s ease;
+  }
+  .chip.on{ background:var(--pink); border-color:var(--pink); color:#fff; box-shadow:0 4px 12px rgba(224,170,162,.35); }
+  .chip:active{ transform:scale(.96); }
+
+  .btn{
+    width:100%; padding:11px; border:none; border-radius:12px;
+    font-size:13px; font-weight:600; color:#fff; cursor:pointer;
+    background:linear-gradient(135deg,#e8b7af,#e0aaa2);
+    box-shadow:0 8px 18px rgba(224,170,162,.32);
+  }
+  .btn:active{ transform:translateY(1px); }
+  .btn.ghost{ background:#fdfafb; color:#8b7f84; border:1px solid #f0e7ea; box-shadow:none; }
+  /* ★ v797 · ghost 按钮的「已打开」态（复原笔要能一眼看出开着） */
+  .btn.ghost.on{ background:var(--pink); border-color:var(--pink); color:#fff; box-shadow:0 4px 12px rgba(224,170,162,.3); }
+  .btn.mini{ padding:8px 10px; font-size:12px; border-radius:10px; }
+  .btn-row{ display:flex; gap:8px; }
+  .btn-row .btn{ flex:1; }
+  /* 选图按钮：input 透明盖在按钮上，点击＝原生控件（WebView 里 display:none + click() 常常没反应） */
+  .file-btn{ position:relative; flex:1; display:flex; }
+  .file-btn > .btn{ flex:1; }
+  .file-btn > input[type=file]{
+    position:absolute; inset:0; width:100%; height:100%;
+    opacity:0; cursor:pointer; font-size:0; border:0; padding:0;
+  }
+
+  /* 素材缩略图列表 */
+  .img-list{ display:flex; flex-wrap:wrap; gap:8px; }
+  .img-thumb{
+    position:relative; width:54px; height:54px; padding:0; border-radius:11px;
+    border:2px solid transparent; background:#f7f1f4; overflow:hidden; cursor:pointer;
+    transition:border-color .15s ease, transform .15s ease;
+  }
+  .img-thumb img{ width:100%; height:100%; object-fit:cover; display:block; }
+  .img-thumb.on{ border-color:var(--pink); transform:translateY(-1px); }
+  .img-thumb .n{
+    position:absolute; left:3px; top:3px; min-width:15px; height:15px; padding:0 3px;
+    border-radius:8px; background:rgba(40,38,40,.56); color:#fff;
+    font-size:9.5px; line-height:15px; text-align:center;
+  }
+  .empty-tip{ font-size:11.5px; color:#b3a6ab; padding:2px 0; }
+
+  .hint{ font-size:11px; line-height:1.55; color:#a99da2; }
+  .code{
+    background:#2b2f36; color:#cdd3da; border-radius:12px; padding:12px;
+    font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
+    font-size:11px; line-height:1.6; white-space:pre-wrap; word-break:break-all;
+    max-height:230px; overflow:auto;
+  }
+  .toast{
+    position:fixed; left:50%; bottom:calc(env(safe-area-inset-bottom) + 84px); transform:translate(-50%,14px);
+    background:rgba(40,38,40,.9); color:#fff; font-size:12px; padding:9px 16px; border-radius:999px;
+    opacity:0; pointer-events:none; transition:all .22s ease; z-index:99;
+  }
+  .toast.on{ opacity:1; transform:translate(-50%,0); }
+
+  @media (min-width:820px){
+    .stage{ width:46%; right:auto; height:100vh; padding:24px; }
+    .stage-inner{ flex:1 1 auto; min-height:0; }
+    .panel{
+      margin-left:46%; padding:26px 26px 110px; max-width:none;
+      padding-top:26px;
+    }
+  }
+
+  /* ══════════ v748 · 底部导航 ══════════ */
+  .tabbar{
+    position:fixed; left:0; right:0; bottom:0; z-index:70;
+    display:flex; gap:6px;
+    padding:6px 10px calc(env(safe-area-inset-bottom) + 6px);
+    background:rgba(253,249,250,.95);
+    -webkit-backdrop-filter:blur(16px); backdrop-filter:blur(16px);
+    box-shadow:0 -6px 22px rgba(120,90,100,.09);
+    border-top:1px solid rgba(255,255,255,.85);
+  }
+  .tabbar button{
+    flex:1; border:none; background:transparent; cursor:pointer;
+    padding:7px 4px 6px; border-radius:12px; color:#a0949a;
+    font-size:11px; font-family:inherit; letter-spacing:.02em;
+    display:flex; flex-direction:column; align-items:center; gap:3px;
+    transition:color .15s ease, background .15s ease;
+  }
+  .tabbar button svg{ width:19px; height:19px; }
+  .tabbar button.on{ color:#c98b92; background:rgba(224,170,162,.13); }
+  .tabbar button:active{ transform:scale(.96); }
+
+  /* ══════════ 页面容器 ══════════ */
+  .page{
+    min-height:100vh;
+    padding:calc(env(safe-area-inset-top) + 16px) 14px calc(env(safe-area-inset-bottom) + 88px);
+  }
+  .page[hidden]{ display:none !important; }
+  .page-head{ display:flex; align-items:baseline; justify-content:space-between; margin-bottom:12px; gap:10px; }
+  .page-head h2{ font-size:15px; font-weight:600; color:#5d565a; }
+  .page-head span{ font-size:11px; color:var(--sub); }
+
+  /* ══════════ 素材库 ══════════ */
+  .lib-grid{ display:grid; grid-template-columns:repeat(3, 1fr); gap:10px; }
+  .lib-item{
+    position:relative; aspect-ratio:1/1; border-radius:14px; overflow:hidden;
+    background:conic-gradient(#f4edf0 0 25%, #fff 0 50%, #f4edf0 0 75%, #fff 0) 0 0/16px 16px;
+    border:1px solid #f2e9ec; cursor:pointer;
+  }
+  .lib-item:active{ transform:scale(.98); }
+  .lib-item img{ width:100%; height:100%; object-fit:contain; display:block; }
+  .lib-item .del{
+    position:absolute; right:4px; top:4px; width:21px; height:21px; border-radius:50%;
+    background:rgba(40,38,40,.55); color:#fff; font-size:12px; line-height:21px; text-align:center;
+    border:none; cursor:pointer; padding:0;
+  }
+  .lib-empty{ grid-column:1/-1; text-align:center; color:#b3a6ab; font-size:12px; line-height:1.9; padding:44px 0; }
+
+  /* ══════════ 修图台 ══════════ */
+  .editor-wrap{
+    position:relative; border-radius:14px; overflow:hidden;
+    background:conic-gradient(#f4edf0 0 25%, #fff 0 50%, #f4edf0 0 75%, #fff 0) 0 0/18px 18px;
+    border:1px solid #f2e9ec;
+    display:flex; align-items:center; justify-content:center;
+    min-height:220px; padding:8px;
+  }
+  #cv{ max-width:100%; max-height:46vh; display:block; touch-action:none; cursor:crosshair;
+       transform-origin:0 0; will-change:transform; }   /* ★ v794 双指缩放：只动 transform，不动绘制坐标 */
+  .crop-box{
+    position:absolute; border:1.5px dashed #e0aaa2; background:rgba(224,170,162,.14);
+    pointer-events:none; border-radius:3px;
+  }
+  .ed-tip{ position:absolute; color:#b3a6ab; font-size:12px; pointer-events:none; }
+  .tools{ display:flex; gap:7px; margin-top:10px; }
+  .tools .chip{ flex:1; text-align:center; padding:9px 2px; font-size:11.5px; }
+  .color-pill{
+    display:inline-block; width:26px; height:26px; border-radius:8px;
+    border:1px solid #e9dfe3; vertical-align:-7px; margin-left:6px;
+    background:conic-gradient(#eee 0 25%, #fff 0 50%, #eee 0 75%, #fff 0) 0 0/12px 12px;
+  }
+
+  /* ══════════ 预览行数切换 ══════════ */
+  .line-seg{ display:flex; gap:4px; }
+  .line-seg button{
+    border:1px solid #f0e7ea; background:#fdfafb; color:#9b8f95;
+    font:inherit; font-size:10.5px; line-height:1; padding:5px 7px;
+    border-radius:8px; cursor:pointer;
+  }
+  .line-seg button.on{ background:rgba(224,170,162,.16); border-color:var(--pink); color:#b5777d; }
+
+  /* ══════════ 自定义轮廓（捏捏台捏的）══════════ */
+  .b-svg{
+    position:absolute; inset:0; width:100%; height:100%;
+    overflow:visible; pointer-events:none; z-index:0; display:none;
+  }
+  .bubble.squishy .b-svg{ display:block; }
+
+  /* ══════════ 捏捏台 ══════════ */
+  .nip-stage{
+    position:relative; width:100%;
+    margin:8px 0 10px;
+    /* 四周留白 —— 这块就是「气泡外面」：手指按在这儿往外拽，轮廓才会鼓出去 */
+    padding:60px 48px;
+    border-radius:16px; border:1px solid #f2e9ec;
+    background:
+      linear-gradient(135deg, rgba(255,255,255,.9), rgba(255,255,255,.55)),
+      #fbf6f8;
+    overflow:hidden;          /* 双指放大后裁在框内，可拖动查看四周 */
+    touch-action:none;
+  }
+  .nip-zoom{
+    position:relative; width:100%; aspect-ratio:3/1;
+    transform-origin:0 0; will-change:transform; touch-action:none;
+  }
+  .nip-svg{ position:absolute; inset:0; width:100%; height:100%; overflow:visible; touch-action:none; }
+  .nip-fill{ fill:rgba(255,219,232,.9); }
+  .nip-guide{ fill:none; stroke:#e6d5da; stroke-width:1; stroke-dasharray:4 4; vector-effect:non-scaling-stroke; }
+  /* ★ v797 · 复原笔打开时：虚线变实一点当"目标线"，光标也给个提示 */
+  .nip-stage.healing .nip-guide{ stroke:var(--pink); stroke-width:1.4; stroke-dasharray:2 3; }
+  .nip-stage.healing .nip-fill{ cursor:cell; }
+  .nip-face{ position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
+    padding:0 18px; font-size:12.5px; line-height:1.6; color:#35413a; pointer-events:none; text-align:center; }
+  .nip-tip{ position:absolute; left:0; right:0; bottom:-2px; text-align:center; font-size:10.5px; color:#b3a6ab; pointer-events:none; }
+  .nip-view-bar{
+    display:flex; align-items:center; gap:7px; justify-content:center;
+    margin-top:2px; font-size:11px; color:#a2959b;
+  }
+  .nip-view-bar .chip{ padding:6px 11px; font-size:11px; }
+  .nip-view-bar .nip-z{ min-width:38px; text-align:center; font-variant-numeric:tabular-nums; }
+  .nip-grid{ display:grid; grid-template-columns:repeat(3,1fr); gap:10px; }
+  .nip-item{
+    position:relative; border-radius:12px; overflow:hidden; cursor:pointer;
+    background:#fbf7f8; border:1px solid #f2e9ec; aspect-ratio:16/9;
+    display:flex; align-items:center; justify-content:center;
+  }
+  .nip-item svg{ width:100%; height:100%; display:block; }
+  .nip-item img{ width:100%; height:100%; object-fit:contain; display:block; }
+  .nip-item .del{
+    position:absolute; right:3px; top:3px; width:19px; height:19px; border-radius:50%;
+    background:rgba(40,38,40,.55); color:#fff; font-size:11px; line-height:19px; text-align:center;
+    border:none; cursor:pointer; padding:0;
+  }
+  .nip-empty{ grid-column:1/-1; text-align:center; color:#b3a6ab; font-size:12px; padding:22px 0; }
+
+  /* ══════════ 选区 ══════════ */
+  .sel-box{
+    position:absolute; border:1.5px dashed #8fbfe0; background:rgba(143,191,224,.12);
+    pointer-events:none; border-radius:3px;
+  }
+
+  /* ══════════ 使用 / 保存 / 气泡库 ══════════ */
+  .use-bar{
+    margin-top:4px; padding:14px; border-radius:16px;
+    background:var(--card); border:1px solid rgba(255,255,255,.9);
+    box-shadow:0 4px 18px rgba(120,90,100,.06);
+    display:flex; flex-direction:column; gap:11px;
+  }
+  .use-bar .sec{ display:flex; flex-direction:column; gap:7px; }
+  .bub-grid{ display:grid; grid-template-columns:repeat(2,1fr); gap:10px; }
+  .bub-item{
+    position:relative; border-radius:12px; overflow:hidden; cursor:pointer;
+    border:1px solid #f2e9ec; background:#fbf7f8;
+    display:flex; flex-direction:column;      /* 截图在上、按钮条在下，别压住气泡 */
+    align-self:start;                         /* 别被同行卡片拉齐（1 行气泡不该撑出空白） */
+  }
+  .bub-item img{ width:100%; display:block; object-fit:contain; }
+  .bub-item .bdel{
+    position:absolute; right:4px; top:4px; width:22px; height:22px; border-radius:50%;
+    background:rgba(40,38,40,.55); color:#fff; font-size:13px; line-height:22px; text-align:center;
+    border:none; cursor:pointer; padding:0;
+  }
+  .bub-item .bref{
+    position:absolute; left:4px; top:4px; width:22px; height:22px; border-radius:50%;
+    background:rgba(224,170,162,.92); color:#fff; font-size:13px; line-height:22px; text-align:center;
+    border:none; cursor:pointer; padding:0; box-shadow:0 2px 6px rgba(180,120,130,.3);
+  }
+  .bub-item .ops{
+    position:static; order:2; display:flex; gap:6px; justify-content:center;
+    padding:5px 6px 6px; background:rgba(255,255,255,.97); border-top:1px solid #f6eef1; flex:0 0 auto;
+  }
+  .bub-item .ops button{
+    border:none; border-radius:8px; padding:4px 7px; font-size:10.5px; line-height:1;
+    background:rgba(255,255,255,.94); color:#7a6e73; cursor:pointer;
+    box-shadow:0 1px 5px rgba(120,90,100,.18);
+  }
+  .bub-item .ops button:active{ transform:scale(.94); }
+  .bub-empty{ grid-column:1/-1; text-align:center; color:#b3a6ab; font-size:12px; padding:20px 0; }
+</style>
+</head>
+<body>
+<script>if (window.self !== window.top) document.body.classList.add("embedded");</script>
+
+<section class="stage">
+  <div class="stage-head">
+    <h1>气泡调参器</h1>
+    <div class="line-seg" id="lineSeg">
+      <button class="on" data-lines="1" type="button">1行</button>
+      <button data-lines="2" type="button">2行</button>
+      <button data-lines="3" type="button">3行</button>
+    </div>
+    <!-- ★ v794 · 镜面：整颗气泡（轮廓 + 形状 + 素材）左右翻转，文字不翻 -->
+    <button class="chip" id="mirrorBtn" type="button" title="轮廓/形状/素材左右翻转">镜面</button>
+  </div>
+  <div class="stage-inner">
+    <div class="stage-photo" id="stagePhoto"></div>
+    <!-- ★ v794 · 预览左侧头像（需求：预览左边放一个头像），只影响预览构图，不进参数 -->
+    <img class="pv-avatar" id="pvAvatar" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='32' fill='%23f2e7ea'/%3E%3Ccircle cx='32' cy='25' r='11' fill='%23dbc4cb'/%3E%3Cpath d='M10 58c2-13 11-20 22-20s20 7 22 20' fill='%23dbc4cb'/%3E%3C/svg%3E" alt="" draggable="false"
+         onerror="this.style.visibility='hidden'">
+    <div class="bubble" id="bubble" data-lines="1">
+      <div class="b-fill" id="fill"></div>
+      <svg class="b-svg" id="bsvg" viewBox="0 0 100 100" preserveAspectRatio="none">
+        <defs><clipPath id="bclip"><polygon id="bclipPoly" points=""/></clipPath></defs>
+        <polygon id="bfillPoly" points=""/>
+        <polygon id="blinePoly" points="" vector-effect="non-scaling-stroke" fill="none"/>
+        <polygon id="binnerPoly" points="" fill="none" clip-path="url(#bclip)" vector-effect="non-scaling-stroke"/>
+      </svg>
+      <div class="b-clip" id="clip">
+      </div>
+      <div class="b-deco" id="deco"></div>
+      <div class="b-mul" id="mul"></div>
+      <div class="b-float" id="float"></div>
+      <div class="b-text" id="btext">在的，我在呀。</div>
+    </div>
+  </div>
+</section>
+
+<main class="panel">
+
+  <!-- 0 · 预览背景（只是看效果的环境，不进「使用」参数） -->
+  <details open>
+    <summary>预览背景 · 底纹 · 底图<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 6l6 6-6 6"/></svg></summary>
+    <div class="body">
+      <div class="inline">
+        <span class="lab"><b>预览背景色</b><span class="hint">看深色底 / 透明度</span></span>
+        <button class="swatch" id="sw-stageBg" type="button" aria-label="预览背景色"></button>
+      </div>
+      <div class="chip-row" id="bgChips">
+        <button class="chip on" data-bg="#fbf6f8" type="button">浅粉白</button>
+        <button class="chip" data-bg="#ffffff" type="button">纯白</button>
+        <button class="chip" data-bg="#e9eef2" type="button">雾灰</button>
+        <button class="chip" data-bg="#8b95a3" type="button">灰蓝</button>
+        <button class="chip" data-bg="#2e3440" type="button">深色</button>
+        <button class="chip" data-bg="#0f1013" type="button">近黑</button>
+      </div>
+      <div class="row">
+        <div class="lab"><b>预览底纹</b><span class="val" id="dotsVal">斑点</span></div>
+        <div class="chip-row" id="dotsChips">
+          <button class="chip on" type="button" data-dots="dot">斑点</button>
+          <button class="chip" type="button" data-dots="grid">格子</button>
+          <button class="chip" type="button" data-dots="off">关</button>
+        </div>
+      </div>
+      <div class="row">
+        <div class="lab"><b>底图</b><span class="val" id="bgImgVal">没有</span></div>
+        <div class="chip-row">
+          <div class="file-btn" style="flex:1 1 0">
+            <button class="btn ghost mini" type="button">上传底图</button>
+            <input type="file" id="bgImg" accept="image/*">
+          </div>
+        </div>
+        <p class="hint">上传的底图只临时看看，<b>刷新就没了</b>，也不会进导出参数；想撤掉就点上面任意一个背景色，直接切回纯色。</p>
+      </div>
+    </div>
+  </details>
+
+  <!-- 1 · 基础 -->
+  <details open>
+    <summary>基础形状 · 底色 · 文字<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 6l6 6-6 6"/></svg></summary>
+    <div class="body">
+      <div class="inline">
+        <span class="lab"><b>气泡底色</b></span>
+        <button class="swatch" id="sw-bg" type="button" aria-label="气泡底色"></button>
+      </div>
+      <div class="row">
+        <div class="lab"><b>底色不透明度</b><span class="val" id="bgAVal">86%</span></div>
+        <input type="range" id="bgA" min="0" max="100" value="86">
+      </div>
+      <div class="row">
+        <div class="lab"><b>整个气泡不透明度</b><span class="val" id="allAVal">100%</span></div>
+        <input type="range" id="allA" min="0" max="100" value="100">
+      </div>
+      <div class="row">
+        <div class="lab"><b>圆角弧度</b><span class="val" id="rVal">22px</span></div>
+        <input type="range" id="r" min="0" max="30" value="22">
+      </div>
+      <div class="row">
+        <div class="lab"><b>轮廓</b><span class="val" id="sqVal">圆角矩形</span></div>
+        <div class="chip-row">
+          <button class="chip ghost" id="sqOff" type="button">圆角矩形</button>
+          <button class="chip ghost" id="sqGo" type="button">去捏捏台捏一个</button>
+        </div>
+      </div>
+      <div class="row">
+        <div class="lab"><b>背景模糊</b><span class="val" id="bdVal">0px</span></div>
+        <input type="range" id="bd" min="0" max="24" value="0">
+        <p class="hint">作用＝把气泡<b>后面的画面</b>吸进来糊化（毛玻璃那种）。预览底色是纯色，所以拉到哪儿都看不出差别；把「预览背景色」换成深色、或底纹开着才看得见。</p>
+      </div>
+      <div class="inline">
+        <span class="lab"><b>文字颜色</b></span>
+        <button class="swatch" id="sw-fgCol" type="button" aria-label="文字颜色"></button>
+      </div>
+      <div class="row">
+        <div class="lab"><b>文字不透明度</b><span class="val" id="fgAVal">100%</span></div>
+        <input type="range" id="fgA" min="0" max="100" value="100">
+      </div>
+    </div>
+  </details>
+
+  <!-- 2 · 边缘 + 内阴影 -->
+  <details>
+    <summary>边缘雾化 · 边框 · 内阴影<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 6l6 6-6 6"/></svg></summary>
+    <div class="body">
+      <div class="row">
+        <div class="lab"><b>边缘雾化（边界线变虚）</b><span class="val" id="ebVal">0px</span></div>
+        <input type="range" id="eb" min="0" max="10" step="0.5" value="0">
+      </div>
+      <p class="hint">只糊气泡的边，不糊字；数值越大边界越像雾化开的色（会向外晕开一点）。</p>
+
+      <div class="row">
+        <div class="lab"><b>边框宽度</b><span class="val" id="bwVal">1px</span></div>
+        <input type="range" id="bw" min="0" max="6" step="0.5" value="1">
+      </div>
+      <div class="inline">
+        <span class="lab"><b>边框颜色</b></span>
+        <button class="swatch" id="sw-lineCol" type="button" aria-label="边框颜色"></button>
+      </div>
+      <div class="row">
+        <div class="lab"><b>边框不透明度</b><span class="val" id="lineAVal">20%</span></div>
+        <input type="range" id="lineA" min="0" max="100" value="20">
+      </div>
+
+      <hr style="border:none;border-top:1px dashed #f1e8eb;margin:2px 0">
+
+      <div class="inline">
+        <span class="lab"><b>内阴影颜色</b><span class="hint">压出圆弧体积</span></span>
+        <button class="swatch" id="sw-inCol" type="button" aria-label="内阴影颜色"></button>
+      </div>
+      <div class="row">
+        <div class="lab"><b>内阴影不透明度</b><span class="val" id="inAVal">70%</span></div>
+        <input type="range" id="inA" min="0" max="100" value="70">
+      </div>
+      <div class="row">
+        <div class="lab"><b>内阴影 X / Y</b><span class="val" id="inXYVal">0 / 2</span></div>
+        <input type="range" id="inX" min="-30" max="30" value="0">
+        <input type="range" id="inY" min="-30" max="30" value="2">
+      </div>
+      <div class="row">
+        <div class="lab"><b>内阴影模糊 / 扩散</b><span class="val" id="inBBVal">6 / 0</span></div>
+        <input type="range" id="inB" min="0" max="40" value="6">
+        <input type="range" id="inS" min="-10" max="20" value="0">
+      </div>
+      <div class="row">
+        <div class="lab"><b>上缘高光 / 下缘反光</b><span class="val" id="hiVal">开</span></div>
+        <div class="chip-row">
+          <button class="chip on" id="hiOn" type="button">留</button>
+          <button class="chip" id="hiOff" type="button">不要</button>
+        </div>
+      </div>
+    </div>
+  </details>
+
+  <!-- 3 · 外阴影 -->
+  <details>
+    <summary>外阴影 · 边缘透明度<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 6l6 6-6 6"/></svg></summary>
+    <div class="body">
+      <div class="inline">
+        <span class="lab"><b>阴影颜色</b></span>
+        <button class="swatch" id="sw-shCol" type="button" aria-label="外阴影颜色"></button>
+      </div>
+      <div class="row">
+        <div class="lab"><b>阴影不透明度</b><span class="val" id="shAVal">30%</span></div>
+        <input type="range" id="shA" min="0" max="100" value="30">
+      </div>
+      <div class="row">
+        <div class="lab"><b>偏移 X / Y</b><span class="val" id="shXYVal">0 / 8</span></div>
+        <input type="range" id="shX" min="-20" max="20" value="0">
+        <input type="range" id="shY" min="-20" max="40" value="8">
+      </div>
+      <div class="row">
+        <div class="lab"><b>模糊 / 扩散</b><span class="val" id="shBBVal">26 / 0</span></div>
+        <input type="range" id="shB" min="0" max="60" value="26">
+        <input type="range" id="shS" min="-20" max="30" value="0">
+      </div>
+    </div>
+  </details>
+
+  <!-- 4 · 形状色块（可叠加多个 · 点选拖动） -->
+  <details>
+    <summary>形状色块（可叠加 · 点选拖动）<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 6l6 6-6 6"/></svg></summary>
+    <div class="body">
+      <div class="chip-row" id="shapeChips">
+        <button class="chip on" data-shape="circle" type="button">圆形</button>
+        <button class="chip" data-shape="rect" type="button">矩形</button>
+        <button class="chip" data-shape="ellipse" type="button">椭圆</button>
+        <button class="chip" data-shape="triangle" type="button">三角</button>
+      </div>
+      <p class="hint">点上面四个类型＝改「当前形状」；「+ 加一个」可以叠很多个。直接在气泡里按住形状就能拖，<b>能拖到气泡外面</b>（不跟着气泡裁）。矩形拉圆角就是胶囊。</p>
+      <div class="btn-row">
+        <button class="btn ghost" id="shapeAdd" type="button">+ 加一个形状</button>
+        <button class="btn ghost mini" id="shapeDel" type="button" style="flex:0 0 92px">删除当前</button>
+      </div>
+      <div class="chip-row" id="shapeList"></div>
+
+      <div id="shapeCtl">
+        <div class="inline">
+          <span class="lab"><b>颜色</b></span>
+          <button class="swatch" id="sw-spCol" type="button" aria-label="形状颜色"></button>
+        </div>
+        <div class="row">
+          <div class="lab"><b>不透明度</b><span class="val" id="spAVal">45%</span></div>
+          <input type="range" id="spA" min="0" max="100" value="45">
+        </div>
+        <div class="row">
+          <div class="lab"><b>宽度</b><span class="val" id="spWVal">60%</span></div>
+          <input type="range" id="spW" min="2" max="260" value="60">
+        </div>
+        <div class="row">
+          <div class="lab"><b>高度</b><span class="val" id="spHVal">60%</span></div>
+          <input type="range" id="spH" min="2" max="260" value="60">
+        </div>
+        <div class="row" id="spRadRow">
+          <div class="lab"><b>四角圆润度</b><span class="val" id="spRadVal">8px</span></div>
+          <input type="range" id="spRad" min="0" max="50" value="8">
+        </div>
+        <div class="row">
+          <div class="lab"><b>位置 X / Y</b><span class="val" id="spXYVal">50% / 50%</span></div>
+          <input type="range" id="spX" min="-60" max="160" value="50">
+          <input type="range" id="spY" min="-60" max="160" value="50">
+        </div>
+        <div class="row">
+          <div class="lab"><b>旋转</b><span class="val" id="spRVal">0°</span></div>
+          <input type="range" id="spR" min="-180" max="180" value="0">
+        </div>
+        <div class="row">
+          <div class="lab"><b>边缘雾化过渡</b><span class="val" id="spBVal">0px</span></div>
+          <input type="range" id="spB" min="0" max="10" step="0.5" value="0">
+        </div>
+      </div>
+    </div>
+  </details>
+
+  <!-- 5 · 素材（多张 + 点选切换） -->
+  <details>
+    <summary>素材（可出气泡 · 多张点选）<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 6l6 6-6 6"/></svg></summary>
+    <div class="body">
+      <div class="btn-row">
+        <button class="btn ghost" id="pickFromLib" type="button">从素材库选</button>
+        <button class="btn ghost mini" id="delImg" type="button" style="flex:0 0 84px">删除当前</button>
+      </div>
+      <div class="img-list" id="imgList"><span class="empty-tip">还没有素材</span></div>
+      <p class="hint">点缩略图切到那张素材，下面的滑块只改当前这张。素材可以直接拖到气泡外面，它跟着气泡走（气泡动了它也动）。</p>
+
+      <div id="imgCtl">
+        <div class="row">
+          <div class="lab"><b>位置 X / Y</b><span class="val" id="imXYVal">50% / 50%</span></div>
+          <input type="range" id="imX" min="-60" max="160" value="50">
+          <input type="range" id="imY" min="-60" max="160" value="50">
+        </div>
+        <div class="row">
+          <div class="lab"><b>大小</b><span class="val" id="imSizeVal">22%</span></div>
+          <input type="range" id="imSize" min="5" max="80" value="22">
+        </div>
+        <div class="row">
+          <div class="lab"><b>旋转</b><span class="val" id="imRVal">0°</span></div>
+          <input type="range" id="imR" min="-180" max="180" value="0">
+        </div>
+        <div class="row">
+          <div class="lab"><b>模糊（清晰度）</b><span class="val" id="imBVal">0px</span></div>
+          <input type="range" id="imB" min="0" max="5" step="0.1" value="0">
+        </div>
+        <!-- ★ v794 · 素材调色三条（需求：能调明暗度/饱和度/色调） -->
+        <div class="row">
+          <div class="lab"><b>明暗</b><span class="val" id="imBriVal">0</span></div>
+          <input type="range" id="imBri" min="-100" max="100" value="0">
+        </div>
+        <div class="row">
+          <div class="lab"><b>饱和度</b><span class="val" id="imSatVal">100%</span></div>
+          <input type="range" id="imSat" min="0" max="200" value="100">
+        </div>
+        <div class="row">
+          <div class="lab"><b>色调</b><span class="val" id="imHueVal">0°</span></div>
+          <input type="range" id="imHue" min="-180" max="180" value="0">
+        </div>
+        <div class="row">
+          <div class="lab"><b>素材不透明度</b><span class="val" id="imAVal">100%</span></div>
+          <input type="range" id="imA" min="0" max="100" value="100">
+        </div>
+        <div class="row">
+          <div class="lab"><b>叠在气泡里（正片叠底）</b><span class="val" id="imMulVal">关</span></div>
+          <div class="chip-row">
+            <button class="chip" id="imMul" type="button">正片叠底</button>
+          </div>
+          <p class="hint">打开后这张素材改用正片叠底压在气泡上（只变暗、不盖住底色），并且超出气泡的部分自动切掉。</p>
+        </div>
+        <div class="row">
+          <div class="lab"><b>层级</b></div>
+          <div class="chip-row">
+            <button class="chip on" id="imUnder" type="button">在文字下面</button>
+            <button class="chip" id="imOver" type="button">盖在文字上面</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </details>
+
+  <!-- 7 · 使用 / 保存 / 气泡库（放在最下面） -->
+  <div class="use-bar" id="useBar">
+    <div class="btn-row">
+      <button class="btn" id="saveBubble" type="button">保存到气泡库</button>
+    </div>
+    <div class="sec">
+      <div class="lab"><b>气泡库</b><span class="val" id="bubCount">0 个</span></div>
+      <div class="bub-grid" id="bubGrid"></div>
+    </div>
+  </div>
+
+  <!-- 6 · 导出 -->
+  <details>
+    <summary>导出整套（代码 + 素材）<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 6l6 6-6 6"/></svg></summary>
+    <div class="body">
+      <div class="code" id="cssOut"></div>
+      <p class="hint">导出一个 zip：<b>bubble.css</b>（样式代码）· <b>bubble.json</b>（全部参数 + 素材名/位置/大小/角度/叠底）· <b>assets/</b>（抠好的素材图，已按 asset-01 命名）· <b>bubble-preview.html</b>（双击就能看效果，图从 assets 里读）。</p>
+      <div class="btn-row">
+        <button class="btn" id="exportZip" type="button">导出 zip（含素材）</button>
+      </div>
+      <div class="btn-row" style="margin-top:8px">
+        <button class="btn ghost" id="copyCss" type="button">复制 CSS</button>
+        <button class="btn ghost" id="copyJson" type="button">复制参数</button>
+      </div>
+    </div>
+  </details>
+
+</main>
+
+<nav class="tabbar" id="tabbar">
+  <button type="button" data-tab="tune" class="on">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 8.9 8.9 0 0 1-3.8-.9L3 21l1.9-5.1A8.4 8.4 0 0 1 12 3.1a8.4 8.4 0 0 1 9 8.4z"/></svg>
+    <span>气泡</span>
+  </button>
+  <button type="button" data-tab="niptai">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 8.2 5.5 3.6 9.9 5.8"/><path d="M17.5 8.2 18.5 3.6 14.1 5.8"/><rect x="3.3" y="7.2" width="17.4" height="12.4" rx="5.8"/><path d="M8.4 13.4c1.2-.9 2.4-.9 3.6 0" opacity=".55"/></svg>
+    <span>捏捏台</span>
+  </button>
+  <button type="button" data-tab="bub">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.6l2.6 5.4 5.9.8-4.3 4.1 1.1 5.9L12 17l-5.3 2.8 1.1-5.9L3.5 9.8l5.9-.8z"/></svg>
+    <span>气泡库</span>
+  </button>
+  <button type="button" data-tab="lib">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.6"/><path d="M4.5 17l4.2-4.2a1.6 1.6 0 0 1 2.3 0l3 3"/><path d="M14.5 15l2-2a1.6 1.6 0 0 1 2.3 0l2 2"/></svg>
+    <span>素材库</span>
+  </button>
+  <button type="button" data-tab="edit">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4.5l5 5"/><path d="M4 20l1.2-4.2a2 2 0 0 1 .5-.9L16.4 4.2a1.8 1.8 0 0 1 2.5 0l.9.9a1.8 1.8 0 0 1 0 2.5L9.1 18.3a2 2 0 0 1-.9.5L4 20z"/></svg>
+    <span>修图台</span>
+  </button>
+</nav>
+
+<section class="page" id="pageBub" hidden>
+  <div class="page-head"><h2>气泡库</h2><span id="bubCount">0 个</span></div>
+  <p class="hint" style="margin:-2px 0 10px">调好点最下面的「保存到气泡库」就存这儿；点卡片载入接着改，↻ 是重画那张预览。</p>
+  <div class="bub-grid" id="bubGrid"></div>
+</section>
+
+<section class="page" id="pageLib" hidden>
+  <div class="page-head"><h2>素材库</h2><span>点一下用进气泡</span></div>
+  <div class="btn-row" style="margin-bottom:10px">
+    <div class="file-btn">
+      <button class="btn ghost" type="button">上传新图（可多选）</button>
+      <input type="file" id="file" accept="image/*" multiple>
+    </div>
+  </div>
+  <div class="lib-grid" id="libGrid"></div>
+</section>
+
+
+<section class="page" id="pageNip" hidden>
+  <div class="page-head"><h2>捏捏台</h2><span>按住轮廓往外划 = 鼓出来</span></div>
+
+  <div class="nip-stage" id="nipStage">
+    <div class="nip-zoom" id="nipZoom">
+      <svg class="nip-svg" id="nipSvg" viewBox="0 0 100 100" preserveAspectRatio="none">
+        <path class="nip-fill" id="nipPath" d=""/>
+        <path class="nip-guide" id="nipGuide" d=""/>
+      </svg>
+      <div class="nip-face">在的，我在呀。</div>
+    </div>
+  </div>
+
+  <div class="nip-view-bar">
+    <span class="nip-z" id="nipZoomVal">100%</span>
+    <button class="chip ghost" id="nipZoomOut" type="button">－</button>
+    <button class="chip ghost" id="nipZoomIn" type="button">＋</button>
+    <button class="chip ghost" id="nipZoomReset" type="button">复位视图</button>
+  </div>
+
+  <div class="row" style="margin-top:12px">
+    <div class="lab"><b>捏的灵敏度</b><span class="val" id="nipSensVal">1.0×</span></div>
+    <input type="range" id="nipSens" min="0" max="100" value="100">
+  </div>
+  <div class="row" style="margin-top:8px">
+    <div class="lab"><b>一根手指带动的范围</b><span class="val" id="nipRngVal">中</span></div>
+    <input type="range" id="nipRng" min="0" max="34" value="34">
+  </div>
+
+  <div class="btn-row" style="margin-top:10px">
+    <button class="btn ghost" id="nipReset" type="button">回基础形</button>
+    <button class="btn ghost" id="nipHeal" type="button">复原笔</button>
+    <button class="btn ghost" id="nipUndo" type="button">↶ 上一步</button>
+  </div>
+  <div class="row" id="nipHealRow" style="margin-top:8px" hidden>
+    <div class="lab"><b>复原笔大小</b><span class="val" id="nipHealRVal">24</span></div>
+    <input type="range" id="nipHealR" min="6" max="60" value="24">
+    <p class="hint">打开后手指涂哪儿，那一小块轮廓就退回基础形（虚线），别处捏的照旧留着。再用别的工具就关掉它。</p>
+  </div>
+  <div class="chip-row" style="margin-top:8px">
+    <button class="chip ghost" id="nipPresetEar" type="button">猫耳</button>
+    <button class="chip ghost" id="nipPresetCloud" type="button">云朵</button>
+    <button class="chip ghost" id="nipPresetLeaf" type="button">水滴</button>
+  </div>
+  <div class="row" style="margin-top:10px">
+    <div class="lab"><b>基础圆润度</b><span class="val" id="nipRadVal">22</span></div>
+    <input type="range" id="nipRad" min="0" max="50" value="22">
+    <p class="hint">基础形（还没捏之前那个圆角矩形）的圆角大小，0＝方角。捏的时候它就是你的底子。</p>
+  </div>
+  <p class="hint">手指按在虚线附近往外划，那一小段轮廓就被拉出去；往回收就是凹进去。虚线外面那圈留白就是给你按的。两个角各划一下＝猫耳朵。<b>两指张合＝放大缩小，两指一起挪＝平移看四周。</b></p>
+
+  <div class="btn-row" style="margin-top:10px">
+    <button class="btn ghost" id="nipSave" type="button">存进形状库</button>
+  </div>
+  <div class="btn-row" style="margin-top:8px">
+    <button class="btn" id="nipUse" type="button">用到气泡</button>
+  </div>
+
+  <div class="page-head" style="margin-top:18px"><h2>形状库</h2><span>点一下直接用</span></div>
+  <div class="nip-grid" id="nipGrid"></div>
+</section>
+<section class="page" id="pageEdit" hidden>
+  <div class="page-head"><h2>修图台</h2><span>裁剪 · 画笔抠 · 魔术棒</span></div>
+
+  <div class="btn-row" style="margin-bottom:10px">
+    <div class="file-btn">
+      <button class="btn ghost" type="button">选一张图</button>
+      <input type="file" id="edFile" accept="image/*">
+    </div>
+  </div>
+
+  <div class="editor-wrap" id="edWrap">
+    <canvas id="cv"></canvas>
+    <div class="crop-box" id="cropBox" hidden></div>
+    <div class="ed-tip" id="edTip">先选一张图</div>
+  </div>
+
+  <div class="tools" id="edTools">
+    <button class="chip on" type="button" data-tool="crop">裁剪</button>
+    <button class="chip" type="button" data-tool="brush">画笔抠</button>
+    <button class="chip" type="button" data-tool="eraser">橡皮</button>
+    <button class="chip" type="button" data-tool="magic">魔术棒</button>
+  </div>
+
+  <div class="btn-row" style="margin-top:8px">
+    <button class="btn ghost" id="edUndo" type="button">↶ 回到上一步</button>
+    <button class="btn ghost" id="edReset" type="button" style="flex:0 0 96px">回原图</button>
+  </div>
+
+  <div class="row" id="brushRow" style="margin-top:10px">
+    <div class="lab"><b>笔刷大小</b><span class="val" id="bsVal">36px</span></div>
+    <input type="range" id="bs" min="4" max="120" value="36">
+  </div>
+
+  <div class="row" id="pickRow" style="margin-top:10px" hidden>
+    <div class="lab"><b>颜色容差</b><span class="val" id="tolVal">32</span></div>
+    <input type="range" id="tol" min="0" max="200" value="32">
+    <p class="hint">点图上任意一处，和它颜色相近、<b>而且连在一起</b>的那一片会被剔成透明。<br>例：黑线画的小猫、白底 → 点最外面的白，外圈白一次清掉，黑线和被黑线围住的里面的白<b>都留着</b>。容差调大剔得更狠；点错了按「回到上一步」。</p>
+  </div>
+
+  <div class="btn-row" style="margin-top:12px">
+    <button class="btn" id="edCropOk" type="button" hidden>确认裁剪</button>
+    <button class="btn ghost" id="edSave" type="button">存进素材库</button>
+  </div>
+  <div class="btn-row" style="margin-top:8px">
+    <button class="btn" id="edUse" type="button">直接用到气泡</button>
+  </div>
+</section>
+
+<div class="brush-dot" id="brushDot" hidden></div>
+<div class="toast" id="toast">已复制</div>
+
+<div class="pickr" id="pickr" hidden>
+  <div class="pickr-head"><span class="pickr-title">选颜色</span><button class="pickr-x" id="pickrClose" type="button">×</button></div>
+  <div class="pickr-wheel" id="pickrWheelWrap">
+    <canvas id="pickrWheel" width="210" height="210"></canvas>
+    <span class="pickr-dot" id="pickrDot"></span>
+  </div>
+  <div class="row">
+    <div class="lab"><b>明暗</b><span class="val" id="pickrVVal">100%</span></div>
+    <input type="range" id="pickrV" min="0" max="100" value="100">
+  </div>
+  <div class="row">
+    <div class="lab"><b>饱和度</b><span class="val" id="pickrSVal">100%</span></div>
+    <input type="range" id="pickrS" min="0" max="100" value="100">
+  </div>
+  <div class="pickr-hex"><i id="pickrHexPrev"></i><input id="pickrHex" maxlength="7" spellcheck="false"></div>
+  <div class="pickr-hist" id="pickrHist"></div>
+</div>
+<div class="qm-wm" id="qmWm" aria-hidden="true"></div>
+
+<script>
+(function(){
+  "use strict";
+
+  const S = {
+    stageBg:"#fbf6f8", dots:"dot",
+    bg:"#ffffff", bgA:0.86, allA:1, r:22, backBlur:0,
+    bw:1, lineCol:"#ffffff", lineA:0.20,
+    eb:0,
+    inCol:"#ffffff", inA:0.70, inX:0, inY:2, inB:6, inS:0, hi:true,
+    shCol:"#000000", shA:0.30, shX:0, shY:8, shB:26, shS:0,
+    fg:"#35413a", fgA:1,
+    spCol:"#f7b8c8", spA:0.45, spW:60, spH:60, spRad:8, spX:50, spY:50, spR:0, spB:0,
+    sq:{ on:false, pts:null },      /* 捏捏台捏出来的外轮廓（归一化 0..1 的多边形） */
+    mirror:false,                   /* ★ v794 · 镜面（轮廓/形状/素材左右翻转，文字不翻） */
+  };
+
+  /* 素材：每个都是一个独立对象，点缩略图切 activeId */
+  const items = [];
+  let activeId = null, seq = 0;
+
+  const $ = (id) => document.getElementById(id);
+  const bubble = $("bubble"), fill = $("fill"), clip = $("clip"), decoLayer = $("deco"),
+        mulLayer = $("mul"), floatLayer = $("float"), btext = $("btext"),
+        stageInner = document.querySelector(".stage-inner"),
+        bsvg = $("bsvg"), bfillPoly = $("bfillPoly"), blinePoly = $("blinePoly"),
+        binnerPoly = $("binnerPoly"), bclipPoly = $("bclipPoly");
+  let sqCache = null;      /* 上一帧写进 SVG 的 points 串，没变就不重写 */
+
+  /* 形状集合：必须早于任何一次 render() 初始化（bindRange 会立即跑一次） */
+  const shapes = [];
+  let shapeSeq = 0, activeShapeId = null, sdrag = null;
+
+  const hexToRgb = (hex) => {
+    const h = String(hex).replace("#","");
+    const n = h.length === 3 ? h.split("").map(c=>c+c).join("") : h;
+    return [parseInt(n.slice(0,2),16), parseInt(n.slice(2,4),16), parseInt(n.slice(4,6),16)];
+  };
+  const rgba = (hex, a) => {
+    const [r,g,b] = hexToRgb(hex);
+    return `rgba(${r}, ${g}, ${b}, ${Math.max(0, Math.min(1, a)).toFixed(3)})`;
+  };
+  const pct = (v) => Math.round(v * 100) + "%";
+
+  function activeItem(){ return items.find((it) => it.id === activeId) || null; }
+
+  /* ══ 渲染工具 ══
+     拖动时 input 事件每秒来 60~120 次，原来每次都是「全量写 30 多个样式 + 重排标签 +
+     重新拼一份 CSS 文本 + 遍历所有滑条」，主线程直接堵死。
+     现在：① 一帧只渲染一次 ② 值没变就不碰 DOM ③ 导出的 CSS 停手后才生成。 */
+  const styleCache = new WeakMap();
+  function setStyle(el, prop, val){
+    if (!el) return;
+    let m = styleCache.get(el);
+    if (!m){ m = Object.create(null); styleCache.set(el, m); }
+    if (m[prop] === val) return;
+    m[prop] = val;
+    if (prop.charCodeAt(0) === 45) el.style.setProperty(prop, val);   /* "--x" */
+    else el.style[prop] = val;
+  }
+  function setText(id, val){
+    const el = $(id);
+    if (el && el.textContent !== val) el.textContent = val;
+  }
+  function setRangeFill(el){
+    if (!el) return;
+    const min = parseFloat(el.min), max = parseFloat(el.max);
+    const span = (isNaN(max) ? 100 : max) - (isNaN(min) ? 0 : min);
+    const p = span > 0 ? Math.round(((parseFloat(el.value) - (min || 0)) / span) * 100) : 0;
+    const v = p + "%";
+    if (el.style.getPropertyValue("--p") !== v) el.style.setProperty("--p", v);
+  }
+
+  let rafId = 0, cssTimer = 0;
+  function scheduleRender(){
+    if (rafId) return;
+    rafId = requestAnimationFrame(() => { rafId = 0; render(); });
+  }
+  function scheduleCss(){
+    clearTimeout(cssTimer);
+    cssTimer = setTimeout(writeCss, 180);
+  }
+
+  /* ══ 渲染 ══ */
+  function render(){
+    /* 预览底色（在深色/彩色底上才看得出透明度） */
+    setStyle(stageInner, "--stage-bg", S.stageBg);
+    if (stageInner.dataset.dots !== normDots()) stageInner.dataset.dots = normDots();
+
+    const sqOn = !!(S.sq && S.sq.on && S.sq.pts && S.sq.pts.length > 8);
+
+    /* 壳（自定义轮廓时壳交给 SVG 画，这里只留背景模糊） */
+    setStyle(fill, "background", sqOn ? "transparent" : rgba(S.bg, S.bgA));
+    setStyle(fill, "border", sqOn ? "0" : (S.bw > 0 ? `${S.bw}px solid ${rgba(S.lineCol, S.lineA)}` : "0 solid transparent"));
+
+    const outer = S.shA > 0
+      ? `${S.shX}px ${S.shY}px ${S.shB}px ${S.shS}px ${rgba(S.shCol, S.shA)}`
+      : "0 0 transparent";
+    const inner = S.inA > 0
+      ? `inset ${S.inX}px ${S.inY}px ${S.inB}px ${S.inS}px ${rgba(S.inCol, S.inA)}`
+      : "inset 0 0 transparent";
+    const hi = S.hi
+      ? "inset 0 1px 0 rgba(255,255,255,.62), inset 0 -1px 0 rgba(255,255,255,.22)"
+      : "";
+    setStyle(fill, "boxShadow", sqOn ? "none" : [outer, inner, hi].filter(Boolean).join(", "));
+    const bf = S.backBlur > 0 ? `blur(${S.backBlur}px)` : "none";
+    setStyle(fill, "backdropFilter", bf);
+    setStyle(fill, "webkitBackdropFilter", bf);
+
+    /* 边缘雾化：外扩补偿，避免 blur 让气泡缩水 */
+    setStyle(fill, "filter", (!sqOn && S.eb > 0) ? `blur(${S.eb}px)` : "none");
+    setStyle(fill, "inset", (!sqOn && S.eb > 0) ? (-S.eb) + "px" : "0px");
+    const radius = S.r + (S.eb > 0 ? S.eb : 0);
+    setStyle(bubble, "borderRadius", S.r + "px");
+    setStyle(fill, "borderRadius", radius + "px");
+    setStyle(clip, "borderRadius", S.r + "px");
+    setStyle(mulLayer, "borderRadius", S.r + "px");
+
+    /* 整体 / 文字 */
+    setStyle(bubble, "opacity", String(S.allA));
+    setStyle(btext, "color", S.fg);
+    setStyle(btext, "opacity", String(S.fgA));
+    /* ★ v794 · 镜面：只翻轮廓/形状/素材那几层，文字层不动 */
+    if (bubble.classList.contains("mirror") !== !!S.mirror) bubble.classList.toggle("mirror", !!S.mirror);
+
+    /* 自定义轮廓（捏捏台） */
+    applySquishy(sqOn);
+
+    /* 形状（可叠加多个） */
+    renderShapes();
+
+    /* 素材层 */
+    syncItemDom();
+    if (floatLayer.classList.contains("over") !== !!S.imOver) floatLayer.classList.toggle("over", S.imOver);
+
+    syncLabels();
+    paintSwatches();
+    scheduleCss();        /* 只在停手后拼一次 CSS */
+  }
+
+  /* ══ 素材 DOM 同步（只更新，不重建，拖动中不会被抽掉） ══ */
+  /* ★ v794 · 把 x%/y% 换算成「距最近边的像素」并记住锚的是哪条边。
+     只有「拖完 / 改 X·Y 滑条 / 刚放进气泡」时才重算 —— 换行数不重算，贴纸才不会漂。 */
+  function anchorItem(it, bw, bh){
+    bw = bw || bubble.clientWidth || 320;
+    bh = bh || bubble.clientHeight || 60;
+    it.abx = it.x >= 50 ? "r" : "l";
+    it.aby = it.y >= 50 ? "b" : "t";
+    it.axpx = Math.round((it.abx === "l" ? it.x / 100 : (100 - it.x) / 100) * bw * 10) / 10;
+    it.aypx = Math.round((it.aby === "t" ? it.y / 100 : (100 - it.y) / 100) * bh * 10) / 10;
+  }
+
+  function syncItemDom(){
+    const ids = new Set(items.map(i => i.id));
+    [floatLayer, mulLayer].forEach((layer) => {
+      [...layer.children].forEach((el) => {
+        if (!ids.has(el.dataset.id)) el.remove();
+      });
+    });
+    items.forEach((it, idx) => {
+      /* 普通素材待在「不裁剪」的 float 层（可以露到气泡外）；
+         正片叠底的待在 b-mul 层（裁在气泡里 + 只和气泡底色混合） */
+      const layer = it.blend ? mulLayer : floatLayer;
+      let el = layer.querySelector(`[data-id="${it.id}"]`);
+      if (!el){
+        el = floatLayer.querySelector(`[data-id="${it.id}"]`) || mulLayer.querySelector(`[data-id="${it.id}"]`);
+        if (!el){
+          el = document.createElement("img");
+          el.className = "deco-img";
+          el.dataset.id = it.id;
+          el.alt = "";
+          el.draggable = false;
+          el.src = it.src;
+        }
+        layer.appendChild(el);
+      }
+      el.classList.toggle("active", it.id === activeId);
+      /* ★ v794 · 位置锚到「最近的那条边」并按**像素**记（贴纸会因行数变高而偏移）：
+         以前是 x%/y%，气泡一高（1 行→3 行）百分比就带着贴纸往下漂 —— 顶上的爪子离顶更远、
+         底下的猫浮上来。改成存「距最近边的像素」，换几行都钉在原地。旧记录没 axpx 就先由 x/y 算一次。 */
+      if (it.axpx == null) anchorItem(it);
+      setStyle(el, it.abx === "r" ? "right" : "left", it.axpx + "px");
+      setStyle(el, it.abx === "r" ? "left" : "right", "auto");
+      setStyle(el, it.aby === "b" ? "bottom" : "top", it.aypx + "px");
+      setStyle(el, it.aby === "b" ? "top" : "bottom", "auto");
+      setStyle(el, "width", it.size + "%");
+      /* ★ 用 right/bottom 定位时，translate 必须反向 50% 才能让「元素中心」落在锚点上
+         （右锚 + translate(-50%) 会把中心再往左推半个宽，实测偏了 70px） */
+      const tX = it.abx === "r" ? "50%" : "-50%";
+      const tY = it.aby === "b" ? "50%" : "-50%";
+      setStyle(el, "transform", `translate(${tX}, ${tY}) rotate(${it.rot}deg)`);
+      /* ★ v794 · 明暗/饱和/色调（叠在模糊前面，同一个 filter 串里顺序有意义） */
+      const fx = [];
+      if (it.bri) fx.push("brightness(" + (100 + it.bri) + "%)");
+      if (it.sat != null && it.sat !== 100) fx.push("saturate(" + it.sat + "%)");
+      if (it.hue) fx.push("hue-rotate(" + it.hue + "deg)");
+      if (it.blur > 0) fx.push("blur(" + it.blur + "px)");
+      setStyle(el, "filter", fx.length ? fx.join(" ") : "none");
+      setStyle(el, "opacity", String(it.alpha));
+      setStyle(el, "mixBlendMode", it.blend ? "multiply" : "normal");
+      setStyle(el, "zIndex", String(10 + idx));
+    });
+  }
+
+  function syncLabels(){
+    setText("bgAVal", pct(S.bgA));
+    setText("allAVal", pct(S.allA));
+    setText("rVal", S.r + "px");
+    setText("sqVal", (S.sq && S.sq.on && S.sq.pts) ? "自定义" : "圆角矩形");
+    setText("bdVal", S.backBlur + "px");
+    setText("ebVal", (Math.round(S.eb*10)/10) + "px");
+    setText("bwVal", (Math.round(S.bw*10)/10) + "px");
+    setText("lineAVal", pct(S.lineA));
+    setText("inAVal", pct(S.inA));
+    setText("inXYVal", S.inX + " / " + S.inY);
+    setText("inBBVal", S.inB + " / " + S.inS);
+    setText("hiVal", S.hi ? "开" : "关");
+    setText("shAVal", pct(S.shA));
+    setText("shXYVal", S.shX + " / " + S.shY);
+    setText("shBBVal", S.shB + " / " + S.shS);
+    setText("fgAVal", pct(S.fgA));
+    shapeLabels();          /* 形状标签跟着「当前形状」走，不再是 S 里那组单值 */
+
+    const it = activeItem();
+    setStyle($("imgCtl"), "opacity", it ? "1" : ".45");
+    setStyle($("imgCtl"), "pointerEvents", it ? "auto" : "none");
+    setText("imMulVal", it && it.blend ? "开" : "关");
+    $("imMul").classList.toggle("on", !!(it && it.blend));
+    if (it){
+      setText("imXYVal", it.x + "% / " + it.y + "%");
+      setText("imSizeVal", it.size + "%");
+      setText("imRVal", it.rot + "°");
+      setText("imBVal", (Math.round(it.blur*10)/10) + "px");
+      setText("imAVal", pct(it.alpha));
+      setText("imBriVal", String(it.bri || 0));
+      setText("imSatVal", (it.sat == null ? 100 : it.sat) + "%");
+      setText("imHueVal", (it.hue || 0) + "°");
+    } else {
+      setText("imXYVal", "—");
+      setText("imSizeVal", "—");
+      setText("imRVal", "—");
+      setText("imBVal", "—");
+      setText("imAVal", "—");
+      setText("imBriVal", "—");
+      setText("imSatVal", "—");
+      setText("imHueVal", "—");
+    }
+  }
+
+  function refreshRangeFill(){
+    document.querySelectorAll('input[type=range]').forEach((el) => {
+      const min = parseFloat(el.min) || 0, max = parseFloat(el.max) || 100;
+      el.style.setProperty("--p", Math.round(((parseFloat(el.value) - min) / (max - min)) * 100) + "%");
+    });
+  }
+
+  /* ══ 导出 CSS ══ */
+  function writeCss(){
+    const hasBlend = items.some(it => it.blend);
+    const radius = S.r + (S.eb > 0 ? S.eb : 0);
+    const shadows = [
+      S.shA > 0 ? `    ${S.shX}px ${S.shY}px ${S.shB}px ${S.shS}px ${rgba(S.shCol, S.shA)}` : null,
+      S.inA > 0 ? `    inset ${S.inX}px ${S.inY}px ${S.inB}px ${S.inS}px ${rgba(S.inCol, S.inA)}` : null,
+      S.hi ? `    inset 0 1px 0 rgba(255,255,255,.62),\n    inset 0 -1px 0 rgba(255,255,255,.22)` : null,
+    ].filter(Boolean).join(",\n");
+
+    const css = `.bubble{
+  position:relative; border-radius:${S.r}px; opacity:${S.allA};
+  padding:13px 17px; color:${S.fg};   /* 与预览一致（原来写 14px，高 2px） */
+}
+.bubble .b-fill{                 /* 壳：底/边/内外阴影/背景模糊/边缘雾化 */
+  position:absolute; inset:${S.eb > 0 ? (-S.eb)+"px" : "0"};
+  border-radius:${radius}px;
+  background:${rgba(S.bg, S.bgA)};
+  border:${S.bw > 0 ? `${S.bw}px solid ${rgba(S.lineCol, S.lineA)}` : "0"};
+  box-shadow:
+${shadows || "    none"};
+  backdrop-filter:${S.backBlur > 0 ? `blur(${S.backBlur}px)` : "none"};${S.eb > 0 ? `
+  filter:blur(${S.eb}px);` : ""}
+}
+.bubble .b-text{ position:relative; z-index:3; opacity:${S.fgA}; }
+.bubble .b-deco{                /* 形状色块层：不裁剪，能露到气泡外 */
+  position:absolute; inset:0; z-index:1; pointer-events:none;
+}
+.bubble .b-deco svg{ display:block; width:100%; height:100%; overflow:visible; }
+.bubble .b-clip{                /* 形状层：按圆角裁 */
+  position:absolute; inset:0; border-radius:${S.r}px; overflow:hidden;
+}
+.bubble .b-float{               /* 素材层：不裁剪，可露到气泡外 */
+  position:absolute; inset:0;${S.imOver ? " z-index:4;" : " z-index:2;"}
+}
+.bubble .b-float img{
+  position:absolute; transform:translate(-50%,-50%);
+  max-width:none; user-select:none;
+}${hasBlend ? `
+.bubble .b-mul{                  /* 正片叠底层：只裁不改色，注意别加 z-index */
+  position:absolute; inset:0; border-radius:${S.r}px; overflow:hidden;
+}
+.bubble .b-mul img{ mix-blend-mode:multiply; }` : ""}`;
+    let out = css;
+    if (S.mirror){
+      const sqOn = !!(S.sq && S.sq.on && S.sq.pts);
+      out += `
+
+/* ── 镜面：形状 / 素材层左右翻，文字层不动 ──
+   别把 transform 打在 .bubble 上 —— 那样文字也翻过去，就成了镜像字。
+   ★★ 也别翻 .b-fill（壳）：它带 filter:blur() 与 box-shadow，一加 transform 就会被
+      提升成独立合成层、重新采样，边缘多出 1~2px 毛边（看起来像"往外凸出来一点"）。
+      壳本身左右对称，翻它没有收益。只有「自定义轮廓」时轮廓不对称，才需要翻壳。 */
+.bubble .b-svg, .bubble .b-clip,
+.bubble .b-deco, .bubble .b-float, .bubble .b-mul{ transform: scaleX(-1); }` +
+        (sqOn ? `
+.bubble .b-fill{ transform: scaleX(-1); }   /* 自定义轮廓：轮廓本身不对称，壳要跟着翻 */` : "");
+    }
+    if (S.sq && S.sq.on && S.sq.pts){
+      const attr = sqAttrOf(S.sq.pts);
+      const f = [];
+      if (S.eb > 0) f.push(`blur(${S.eb}px)`);
+      if (S.shA > 0) f.push(`drop-shadow(${S.shX}px ${S.shY}px ${S.shB / 2}px ${rgba(S.shCol, S.shA)})`);
+      out += `
+
+/* ── 自定义外轮廓（捏捏台捏的）──
+   底/边/内阴影都画在一张 SVG 上，壳只留背景模糊。
+   也可以只给气泡加 clip-path，但 clip-path 会把 box-shadow 一起裁掉，
+   外阴影必须换成 filter: drop-shadow(...)（下面的 .b-svg 就是）。*/
+.bubble .b-fill{ clip-path: polygon(${attr}); background:transparent; border:0; box-shadow:none; }
+.bubble .b-clip{ clip-path: polygon(${attr}); }
+.bubble .b-svg{ position:absolute; inset:0; width:100%; height:100%; overflow:visible; pointer-events:none;${f.length ? ` filter:${f.join(" ")};` : ""} }
+.bubble .b-svg polygon{ fill:${rgba(S.bg, S.bgA)}; }`;
+    }
+    $("cssOut").textContent = out;
+  }
+
+  /* ══ 滑块 ══ */
+  function bindRange(id, key, transform){
+    const el = $(id);
+    if (!el) return;
+    const apply = () => {
+      const raw = parseFloat(el.value);
+      S[key] = transform ? transform(raw) : raw;
+      setRangeFill(el);
+      scheduleRender();
+    };
+    el.addEventListener("input", apply);
+    apply();
+  }
+  ["bgA:bgA:100","allA:allA:100","r:r","bd:backBlur","eb:eb","bw:bw","lineA:lineA:100",
+   "inA:inA:100","inX:inX","inY:inY","inB:inB","inS:inS",
+   "shA:shA:100","shX:shX","shY:shY","shB:shB","shS:shS",
+   "fgA:fgA:100"].forEach((spec) => {
+    const [id, key, div] = spec.split(":");
+    bindRange(id, key, div ? (v) => v / Number(div) : undefined);
+  });
+
+  /* 素材参数：作用于当前选中那张 */
+  function bindItemRange(id, key, transform){
+    const el = $(id);
+    if (!el) return;
+    el.addEventListener("input", () => {
+      setRangeFill(el);
+      const it = activeItem();
+      if (!it) return;
+      const raw = parseFloat(el.value);
+      it[key] = transform ? transform(raw) : raw;
+      scheduleRender();
+    });
+  }
+  bindItemRange("imX","x");
+  bindItemRange("imY","y");
+  /* ★ v794 · X/Y 滑条改完立刻重算「距最近边的像素」；否则 x/y 与 axpx 会不同步 */
+  ["imX","imY"].forEach((id) => {
+    $(id).addEventListener("input", () => { const it = activeItem(); if (it) anchorItem(it); });
+  });
+  bindItemRange("imSize","size");
+  bindItemRange("imR","rot");
+  bindItemRange("imB","blur");
+  bindItemRange("imA","alpha", v => v/100);
+  /* ★ v794 · 明暗 / 饱和度 / 色调 */
+  bindItemRange("imBri","bri");
+  bindItemRange("imSat","sat");
+  bindItemRange("imHue","hue");
+
+  /* ══════════ 色盘（v776：替掉原生取色器）══════════
+     色轮 = 色相(角度) × 饱和(半径)，下面再拆「明暗 / 饱和」两条；
+     拖动时每一帧都直接回调 ⇒ 气泡当场变色，不用等确认。 */
+  const PK_HIST = "bubble-tuner.picker.hist.v1";
+  const PK = { h: 0, s: 0, v: 1, onChange: null };
+  let pkDrawn = false;
+
+  function hsv2rgb(h, s, v){
+    h = ((h % 360) + 360) % 360;
+    const c = v * s, x = c * (1 - Math.abs((h / 60) % 2 - 1)), m = v - c;
+    let r = 0, g = 0, b = 0;
+    if (h < 60){ r = c; g = x; }
+    else if (h < 120){ r = x; g = c; }
+    else if (h < 180){ g = c; b = x; }
+    else if (h < 240){ g = x; b = c; }
+    else if (h < 300){ r = x; b = c; }
+    else { r = c; b = x; }
+    return [Math.round((r + m) * 255), Math.round((g + m) * 255), Math.round((b + m) * 255)];
+  }
+  const rgb2hex = (r, g, b) => "#" + [r, g, b].map(x => Math.max(0, Math.min(255, Math.round(x))).toString(16).padStart(2, "0")).join("");
+  const hsvHex = (h, s, v) => { const c = hsv2rgb(h, s, v); return rgb2hex(c[0], c[1], c[2]); };
+  function hex2hsv(hex){
+    const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || "").trim());
+    if (!m) return [0, 0, 1];
+    const n = parseInt(m[1], 16);
+    const r = ((n >> 16) & 255) / 255, g = ((n >> 8) & 255) / 255, b = (n & 255) / 255;
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+    let h = 0;
+    if (d){
+      if (mx === r) h = 60 * (((g - b) / d) % 6);
+      else if (mx === g) h = 60 * ((b - r) / d + 2);
+      else h = 60 * ((r - g) / d + 4);
+    }
+    return [(h % 360 + 360) % 360, mx ? d / mx : 0, mx];
+  }
+
+  function drawWheel(){
+    if (pkDrawn) return;
+    const cv = $("pickrWheel"), g = cv.getContext("2d");
+    const W = cv.width, R = W / 2;
+    const img = g.createImageData(W, W), d = img.data;
+    for (let y = 0; y < W; y++){
+      for (let x = 0; x < W; x++){
+        const dx = x - R + 0.5, dy = y - R + 0.5, rad = Math.sqrt(dx * dx + dy * dy);
+        const i = (y * W + x) * 4;
+        if (rad > R){ d[i + 3] = 0; continue; }
+        const hue = (Math.atan2(dy, dx) * 180 / Math.PI + 360) % 360;
+        const sat = Math.min(1, rad / R);
+        const c = hsv2rgb(hue, sat, 1);
+        d[i] = c[0]; d[i + 1] = c[1]; d[i + 2] = c[2];
+        d[i + 3] = rad > R - 1.4 ? Math.round(255 * (R - rad) / 1.4) : 255;
+      }
+    }
+    g.putImageData(img, 0, 0);
+    pkDrawn = true;
+  }
+
+  function pkHistGet(){ try{ return JSON.parse(localStorage.getItem(PK_HIST) || "[]") || []; }catch(_){ return []; } }
+  function pkHistRender(){
+    const a = pkHistGet();
+    /* v779 约定：白、黑固定在最前面（历史槽挤一挤就找不到黑白了），点一下直接选中 */
+    const fixed = '<button type="button" class="pk-h" data-h="#ffffff" style="background:#ffffff" title="白"></button>' +
+                  '<button type="button" class="pk-h" data-h="#000000" style="background:#000000" title="黑"></button>';
+    $("pickrHist").innerHTML = fixed + (a.length
+      ? a.map(c => '<button type="button" class="pk-h" data-h="' + c + '" style="background:' + c + '"></button>').join("")
+      : '<span class="pk-hint">用过的排这儿</span>');
+  }
+  function pkHistPush(hex){
+    let a = pkHistGet().filter(c => String(c).toLowerCase() !== hex.toLowerCase());
+    a.unshift(hex);
+    a = a.slice(0, 12);
+    try{ localStorage.setItem(PK_HIST, JSON.stringify(a)); }catch(_){}
+    pkHistRender();
+  }
+
+  function pkPlaceDot(){
+    const R = 105, ang = PK.h * Math.PI / 180, rad = PK.s * R;
+    const dot = $("pickrDot");
+    dot.style.left = (R + Math.cos(ang) * rad) + "px";
+    dot.style.top = (R + Math.sin(ang) * rad) + "px";
+    dot.style.background = hsvHex(PK.h, PK.s, PK.v);
+  }
+
+  function pkApply(push, keepHex){
+    const hex = hsvHex(PK.h, PK.s, PK.v);
+    $("pickrV").value = Math.round(PK.v * 100);
+    $("pickrS").value = Math.round(PK.s * 100);
+    $("pickrVVal").textContent = Math.round(PK.v * 100) + "%";
+    $("pickrSVal").textContent = Math.round(PK.s * 100) + "%";
+    if (!keepHex) $("pickrHex").value = hex;
+    $("pickrHexPrev").style.background = hex;
+    setRangeFill($("pickrV")); setRangeFill($("pickrS"));
+    pkPlaceDot();
+    if (PK.onChange) PK.onChange(hex);
+    if (push) pkHistPush(hex);
+  }
+
+  function openPicker(el, hex, onChange){
+    PK.onChange = onChange;
+    const hsv = hex2hsv(hex);
+    PK.h = hsv[0]; PK.s = hsv[1]; PK.v = hsv[2];
+    drawWheel(); pkHistRender();
+    $("pickr").hidden = false;
+    pkApply(false);
+  }
+  function closePicker(){ $("pickr").hidden = true; PK.onChange = null; }
+
+  $("pickrClose").addEventListener("click", closePicker);
+  document.addEventListener("pointerdown", (e) => {
+    if ($("pickr").hidden) return;
+    if (e.target.closest("#pickr") || e.target.closest(".swatch")) return;
+    closePicker();
+  }, true);
+
+  (function bindWheel(){
+    const cv = $("pickrWheel");
+    let dragging = false;
+    const pick = (e) => {
+      const r = cv.getBoundingClientRect(); const R = r.width / 2;
+      const dx = e.clientX - r.left - R, dy = e.clientY - r.top - R, rad = Math.hypot(dx, dy);
+      PK.s = rad < 0.5 ? 0 : Math.min(1, rad / R);
+      if (rad >= 0.5) PK.h = (Math.atan2(dy, dx) * 180 / Math.PI + 360) % 360;
+      pkApply(false);
+    };
+    cv.addEventListener("pointerdown", (e) => {
+      e.preventDefault(); dragging = true;
+      try{ cv.setPointerCapture(e.pointerId); }catch(_){}
+      pick(e);
+    });
+    cv.addEventListener("pointermove", (e) => { if (dragging) pick(e); });
+    const up = () => { if (!dragging) return; dragging = false; pkApply(true); };
+    cv.addEventListener("pointerup", up);
+    cv.addEventListener("pointercancel", up);
+  })();
+
+  $("pickrV").addEventListener("input", (e) => { PK.v = +e.target.value / 100; pkApply(false); });
+  $("pickrS").addEventListener("input", (e) => { PK.s = +e.target.value / 100; pkApply(false); });
+  $("pickrV").addEventListener("change", () => pkApply(true));
+  $("pickrS").addEventListener("change", () => pkApply(true));
+  $("pickrHex").addEventListener("input", (e) => {
+    const v = e.target.value.trim();
+    if (!/^#?[0-9a-f]{6}$/i.test(v)) return;
+    const hsv = hex2hsv(v.charAt(0) === "#" ? v : "#" + v);
+    PK.h = hsv[0]; PK.s = hsv[1]; PK.v = hsv[2];
+    pkApply(false, true);
+  });
+  $("pickrHex").addEventListener("change", () => pkHistPush(hsvHex(PK.h, PK.s, PK.v)));
+  $("pickrHist").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-h]");
+    if (!b) return;
+    const hsv = hex2hsv(b.dataset.h);
+    PK.h = hsv[0]; PK.s = hsv[1]; PK.v = hsv[2];
+    pkApply(true);
+  });
+
+  /* 每个色块 → 开色盘；改色当场生效（不确认不回退） */
+  function bindSwatch(id, getter, setter){
+    const el = $(id);
+    if (!el) return;
+    el.addEventListener("click", () => openPicker(el, getter(), setter));
+  }
+  bindSwatch("sw-stageBg", () => S.stageBg, (v) => setStageBg(v));
+  bindSwatch("sw-bg", () => S.bg, (v) => { S.bg = v; render(); });
+  bindSwatch("sw-lineCol", () => S.lineCol, (v) => { S.lineCol = v; render(); });
+  bindSwatch("sw-inCol", () => S.inCol, (v) => { S.inCol = v; render(); });
+  bindSwatch("sw-shCol", () => S.shCol, (v) => { S.shCol = v; render(); });
+  bindSwatch("sw-fgCol", () => S.fg, (v) => { S.fg = v; render(); });
+  bindSwatch("sw-spCol",
+    () => { const sh = activeShape(); return sh ? sh.color : S.spCol; },
+    (v) => {
+      S.spCol = v;
+      const sh = activeShape();
+      if (sh){ sh.color = v; renderShapes(); renderShapeList(); }
+      paintSwatches();
+    });
+
+  function paintSwatches(){
+    const map = { "sw-stageBg": S.stageBg, "sw-bg": S.bg, "sw-lineCol": S.lineCol,
+                  "sw-inCol": S.inCol, "sw-shCol": S.shCol, "sw-fgCol": S.fg };
+    Object.keys(map).forEach((k) => setStyle($(k), "--sw-c", map[k]));
+    const sh = activeShape();
+    setStyle($("sw-spCol"), "--sw-c", sh ? sh.color : S.spCol);
+  }
+
+  /* ══ 预览背景色 ══ */
+  function setStageBg(c){
+    S.stageBg = c;
+    const dropped = clearPhotoByColor();     /* 选底色＝撤掉底图，不再要「去掉」按钮 */
+    paintSwatches();
+    [...$("bgChips").children].forEach(b => {
+      b.classList.toggle("on", String(b.dataset.bg || "").toLowerCase() === String(c).toLowerCase());
+    });
+    render();
+    if (dropped) toast("底图撤掉了，现在是纯色");
+  }
+  $("bgChips").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-bg]");
+    if (b) setStageBg(b.dataset.bg);
+  });
+
+  /* ── 临时底图：上传的只存在内存里，刷新就没了（纯预览用，不进导出参数）── */
+  const stagePhoto = $("stagePhoto");
+  function setStagePhoto(url, name){
+    stagePhoto.style.backgroundImage = url ? 'url("' + url + '")' : "";
+    $("bgImgVal").textContent = url ? (name || "有") : "没有";
+    stagePhoto.dataset.url = url || "";
+  }
+  $("bgImg").addEventListener("change", async (e) => {
+    const f = e.target.files && e.target.files[0];
+    if (!f) return;
+    e.target.value = "";
+    const url = await fileToDataUrl(f, 1200);
+    setStagePhoto(url, "已上传");
+    toast("底图换上了（刷新就没了）");
+  });
+
+  /* 「去掉」按钮已撤（约定）：直接点上面任意一个预览背景色就等于撤掉底图 */
+  function clearPhotoByColor(){
+    if (!stagePhoto.dataset.url) return false;
+    setStagePhoto("");
+    return true;
+  }
+
+  /* 底纹三档：dot 斑点 / grid 格子 / off 关。旧快照里是布尔（true/false）⇒ 归一化一遍 */
+  function normDots(){
+    const d = S.dots;
+    if (d === true) return "dot";
+    if (d === false) return "off";
+    return (d === "grid" || d === "off") ? d : "dot";
+  }
+  function setDots(mode){
+    S.dots = mode;
+    const m = normDots();
+    $("dotsVal").textContent = m === "grid" ? "格子" : m === "dot" ? "斑点" : "关";
+    [...$("dotsChips").children].forEach(b => b.classList.toggle("on", b.dataset.dots === m));
+    stageInner.dataset.dots = m;      /* CSS 全靠这个属性切，不用重建 style */
+    render();
+  }
+  $("dotsChips").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-dots]");
+    if (b) setDots(b.dataset.dots);
+  });
+
+  /* ══════════════════════════════════════════════════
+     形状色块：可以叠很多个，点哪个选哪个，按住能拖
+     ══════════════════════════════════════════════════ */
+
+  function activeShape(){ return shapes.find(x => x.id === activeShapeId) || null; }
+
+  /* 旧快照（只有 size/ratio、或 kind=capsule）迁移到 宽/高/圆角 三件套 */
+  function normShape(sh){
+    if (sh.w == null) sh.w = sh.size == null ? 60 : sh.size;
+    if (sh.h == null) sh.h = sh.size == null ? 60 : Math.round(sh.size / (sh.ratio || 1));
+    if (sh.rad == null) sh.rad = sh.kind === "capsule" ? 50 : 8;
+    if (sh.kind === "capsule") sh.kind = "rect";
+    if (sh.blur == null) sh.blur = 0;
+    if (sh.blur > SHAPE_BLUR_MAX) sh.blur = SHAPE_BLUR_MAX;   /* v778 量程收到 0–10，旧快照的超标值一并收 */
+    return sh;
+  }
+
+  function renderShapes(){
+    shapes.forEach(normShape);
+    const ids = new Set(shapes.map(x => x.id));
+    [...decoLayer.querySelectorAll(".deco-shape")].forEach(el => {
+      if (!ids.has(el.dataset.shapeId)) el.remove();
+    });
+    shapes.forEach((sh, i) => {
+      let el = decoLayer.querySelector('[data-shape-id="' + sh.id + '"]');
+      if (!el){
+        el = document.createElement("div");
+        el.className = "deco-shape";
+        el.dataset.shapeId = sh.id;
+        el.addEventListener("pointerdown", shapeDown);
+        el.addEventListener("pointermove", shapeMove);
+        el.addEventListener("pointerup", shapeUp);
+        el.addEventListener("pointercancel", shapeUp);
+        decoLayer.appendChild(el);
+      }
+      el.style.width = (sh.w == null ? 60 : sh.w) + "%";
+      el.style.height = (sh.h == null ? 60 : sh.h) + "%";
+      el.style.left = sh.x + "%";
+      el.style.top = sh.y + "%";
+      el.style.transform = "translate(-50%, -50%) rotate(" + sh.rot + "deg)";
+      el.style.filter = sh.blur > 0 ? "blur(" + sh.blur + "px)" : "none";
+      el.style.zIndex = String(i + 1);
+      el.classList.toggle("active", sh.id === activeShapeId);
+
+      if (sh.kind === "triangle"){
+        /* 三角形没法用 border-radius：内部画圆角三角形。
+           viewBox 按元素真实像素走，否则 preserveAspectRatio:none 会把圆角拉成椭圆、形状直接糊掉 */
+        const W = Math.max(1, el.offsetWidth), H = Math.max(1, el.offsetHeight);
+        const sig = [W, H, sh.color, sh.alpha, sh.rad || 0].join("|");
+        if (el.dataset.tsig !== sig){
+          el.dataset.tsig = sig;
+          el.innerHTML = triInner(sh, W, H);
+        }
+        el.style.background = "transparent";
+        el.style.borderRadius = "0";
+      } else {
+        if (el.dataset.tsig){ el.innerHTML = ""; delete el.dataset.tsig; }
+        el.style.background = rgba(sh.color, sh.alpha);
+        el.style.borderRadius =
+          sh.kind === "circle" || sh.kind === "ellipse" ? "50%" : (sh.rad || 0) + "%";
+      }
+    });
+  }
+
+  /* 圆角三角形：按元素真实像素画，viewBox 与元素同尺寸 ⇒ 圆角是真圆，不会被拉扁 */
+  function triInner(sh, W, H){
+    W = Math.max(1, Math.round(W || 120)); H = Math.max(1, Math.round(H || 90));
+    const fill = rgba(sh.color, sh.alpha);
+    const rad = Math.max(0, Math.min(50, sh.rad || 0));
+    const r = Math.min(W, H) / 2 * rad / 100;
+    if (r < 0.5)
+      return '<svg viewBox="0 0 ' + W + ' ' + H + '"><polygon points="' + (W / 2) + ',0 ' + W + ',' + H + ' 0,' + H + '" fill="' + fill + '"/></svg>';
+    const P = [[W / 2, 0], [W, H], [0, H]];
+    const len = (a, b) => Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const dir = (a, b) => { const d = len(a, b) || 1; return [(b[0] - a[0]) / d, (b[1] - a[1]) / d]; };
+    let d = "";
+    for (let i = 0; i < 3; i++){
+      const prev = P[(i + 2) % 3], cur = P[i], next = P[(i + 1) % 3];
+      const u1 = dir(cur, prev), u2 = dir(cur, next);
+      const cos = Math.max(-1, Math.min(1, u1[0] * u2[0] + u1[1] * u2[1]));
+      const ang = Math.acos(cos);
+      let dist = r / Math.tan(ang / 2);
+      dist = Math.min(dist, len(cur, prev) * 0.45, len(cur, next) * 0.45);   /* 圆角别把边吃掉 */
+      const a = [cur[0] + u1[0] * dist, cur[1] + u1[1] * dist];
+      const b = [cur[0] + u2[0] * dist, cur[1] + u2[1] * dist];
+      d += (i ? "L" : "M") + a[0].toFixed(1) + " " + a[1].toFixed(1);
+      d += "Q" + cur[0].toFixed(1) + " " + cur[1].toFixed(1) + " " + b[0].toFixed(1) + " " + b[1].toFixed(1);
+    }
+    return '<svg viewBox="0 0 ' + W + ' ' + H + '"><path d="' + d + 'Z" fill="' + fill + '"/></svg>';
+  }
+
+  function renderShapeList(){
+    const box = $("shapeList");
+    if (!shapes.length){ box.innerHTML = '<span class="empty-tip">还没有形状，点「+ 加一个形状」</span>'; return; }
+    box.innerHTML = shapes.map((sh, i) =>
+      '<button class="shape-dot' + (sh.id === activeShapeId ? " on" : "") + '" type="button" data-shapec="' + sh.id + '">' +
+      '<i style="background:' + rgba(sh.color, sh.alpha) + ';border-radius:' + (sh.kind === "rect" ? "4px" : "50%") + '"></i>' +
+      (i + 1) + '</button>'
+    ).join("");
+  }
+
+  function shapeLabels(){
+    const sh = activeShape();
+    if (!sh){
+      ["spAVal", "spWVal", "spHVal", "spRadVal", "spXYVal", "spRVal", "spBVal"].forEach(id => { $(id).textContent = "—"; });
+      return;
+    }
+    $("spAVal").textContent = pct(sh.alpha);
+    $("spWVal").textContent = Math.round(sh.w == null ? 60 : sh.w) + "%";
+    $("spHVal").textContent = Math.round(sh.h == null ? 60 : sh.h) + "%";
+    $("spRadVal").textContent = (sh.kind === "circle" || sh.kind === "ellipse") ? "天生圆" : Math.round(sh.rad || 0) + "%";
+    $("spXYVal").textContent = Math.round(sh.x) + "% / " + Math.round(sh.y) + "%";
+    $("spRVal").textContent = Math.round(sh.rot) + "°";
+    $("spBVal").textContent = (Math.round(sh.blur * 10) / 10) + "px";
+  }
+
+  function syncShapeControls(){
+    const sh = activeShape();
+    $("shapeCtl").style.opacity = sh ? "1" : ".45";
+    $("shapeCtl").style.pointerEvents = sh ? "auto" : "none";
+    [...$("shapeChips").children].forEach(b => b.classList.toggle("on", !!sh && b.dataset.shape === sh.kind));
+    if (sh){
+
+      $("spA").value = Math.round(sh.alpha * 100);
+      $("spW").value = sh.w == null ? 60 : sh.w;
+      $("spH").value = sh.h == null ? 60 : sh.h;
+      $("spRad").value = sh.rad == null ? 8 : sh.rad;
+      $("spX").value = sh.x;
+      $("spY").value = sh.y;
+      $("spR").value = sh.rot;
+      $("spB").value = sh.blur;
+      $("spRadRow").hidden = sh.kind === "circle" || sh.kind === "ellipse";
+    }
+    shapeLabels();
+    refreshRangeFill();
+  }
+
+  function addShape(kind){
+    const n = shapes.length;
+    const sh = {
+      id: "sh" + (++shapeSeq),
+      kind: kind || "circle",
+      color: S.spCol, alpha: S.spA,
+      w: S.spW, h: S.spH, rad: S.spRad,
+      x: 50 + Math.min(n, 3) * 8,
+      y: 50 + Math.min(n, 3) * 6,
+      rot: 0, blur: 0,
+    };
+    shapes.push(sh);
+    activeShapeId = sh.id;
+    renderShapes(); renderShapeList(); syncShapeControls();
+  }
+
+  /* 按住形状拖位置（点它顺便切到它） */
+  function shapeDown(e){
+    const el = e.currentTarget;
+    const sh = shapes.find(x => x.id === el.dataset.shapeId);
+    if (!sh) return;
+    e.preventDefault();
+    if (activeShapeId !== sh.id){
+      activeShapeId = sh.id;
+      renderShapes(); renderShapeList(); syncShapeControls();
+    }
+    sdrag = { sh, rect: bubble.getBoundingClientRect() };
+    el.classList.add("dragging");
+    try{ el.setPointerCapture(e.pointerId); }catch(_){}
+  }
+  function shapeMove(e){
+    if (!sdrag) return;
+    const r = sdrag.rect;
+    sdrag.sh.x = Math.round(Math.max(-60, Math.min(160, (e.clientX - r.left) / r.width * 100)));
+    sdrag.sh.y = Math.round(Math.max(-60, Math.min(160, (e.clientY - r.top) / r.height * 100)));
+    $("spX").value = sdrag.sh.x;
+    $("spY").value = sdrag.sh.y;
+    setRangeFill($("spX")); setRangeFill($("spY"));
+    shapeLabels();
+    scheduleRender();
+  }
+  function shapeUp(e){
+    if (!sdrag) return;
+    e.currentTarget.classList.remove("dragging");
+    sdrag = null;
+  }
+
+  const SHAPE_BLUR_MAX = 10;        /* v778：形状边缘雾化量程 0–10px（原 40） */
+  function bindShapeRange(id, key, transform){
+    const el = $(id);
+    el.addEventListener("input", () => {
+      const sh = activeShape();
+      if (!sh) return;
+      const raw = parseFloat(el.value);
+      sh[key] = transform ? transform(raw) : raw;
+      setRangeFill(el);
+      shapeLabels();
+      scheduleRender();
+    });
+  }
+  bindShapeRange("spA", "alpha", v => v / 100);
+  bindShapeRange("spW", "w");
+  bindShapeRange("spH", "h");
+  bindShapeRange("spRad", "rad");
+  bindShapeRange("spX", "x");
+  bindShapeRange("spY", "y");
+  bindShapeRange("spR", "rot");
+  bindShapeRange("spB", "blur");
+
+  /* ══ chip ══ */
+  $("shapeChips").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-shape]");
+    if (!b) return;
+    const sh = activeShape();
+    if (sh){ sh.kind = b.dataset.shape; }
+    else { addShape(b.dataset.shape); return; }
+    renderShapes(); renderShapeList(); syncShapeControls();
+  });
+  $("shapeAdd").addEventListener("click", () => {
+    const cur = activeShape();
+    addShape(cur ? cur.kind : "circle");
+    toast("又叠了一个，按住它就能拖");
+  });
+  $("shapeDel").addEventListener("click", () => {
+    const i = shapes.findIndex(x => x.id === activeShapeId);
+    if (i < 0){ toast("先选一个形状"); return; }
+    shapes.splice(i, 1);
+    activeShapeId = shapes.length ? shapes[Math.max(0, i - 1)].id : null;
+    renderShapes(); renderShapeList(); syncShapeControls();
+  });
+  $("shapeList").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-shapec]");
+    if (!b) return;
+    activeShapeId = b.dataset.shapec;
+    renderShapes(); renderShapeList(); syncShapeControls();
+  });
+
+  function setHi(on){
+    S.hi = on;
+    $("hiOn").classList.toggle("on", on);
+    $("hiOff").classList.toggle("on", !on);
+    render();
+  }
+  $("hiOn").addEventListener("click", () => setHi(true));
+  $("hiOff").addEventListener("click", () => setHi(false));
+
+  function setImgLayer(over){
+    S.imOver = over;
+    $("imUnder").classList.toggle("on", !over);
+    $("imOver").classList.toggle("on", over);
+    render();
+  }
+  $("imUnder").addEventListener("click", () => setImgLayer(false));
+  $("imOver").addEventListener("click", () => setImgLayer(true));
+
+  /* 正片叠底：换层 → 裁进气泡 → 只和气泡底色相乘 */
+  $("imMul").addEventListener("click", () => {
+    const it = activeItem();
+    if (!it){ toast("先选一张素材"); return; }
+    it.blend = !it.blend;
+    render();               /* 换层要立刻生效，不等下一帧 */
+    toast(it.blend ? "已正片叠底，超出气泡的部分切掉了" : "已改回普通叠加");
+  });
+
+  /* ══ 素材：压缩 → dataURL ══ */
+  function fileToDataUrl(f, maxSide){
+    return new Promise((resolve) => {
+      const fr = new FileReader();
+      fr.onload = () => {
+        const raw = String(fr.result || "");
+        const im = new Image();
+        im.onload = () => {
+          try{
+            const k = Math.min(1, (maxSide || 720) / Math.max(im.width, im.height));
+            const c = document.createElement("canvas");
+            c.width = Math.max(1, Math.round(im.width * k));
+            c.height = Math.max(1, Math.round(im.height * k));
+            c.getContext("2d").drawImage(im, 0, 0, c.width, c.height);
+            resolve(c.toDataURL("image/jpeg", 0.86));
+          }catch(_){ resolve(raw); }
+        };
+        im.onerror = () => resolve(raw);
+        im.src = raw;
+      };
+      fr.onerror = () => resolve("");
+      fr.readAsDataURL(f);
+    });
+  }
+
+  function addItem(src){
+    /* 新素材错开一点落位：不然几张全叠在正中，看起来像只传进来一张 */
+    const n = items.length;
+    const it = {
+      id: "im" + (++seq), src,
+      x: 50 + Math.min(n, 3) * 9,
+      y: 50 + Math.min(n, 3) * 6,
+      size: 22, rot: 0, blur: 0, alpha: 1, blend: false,
+      bri: 0, sat: 100, hue: 0,      /* ★ v794 · 明暗 / 饱和度 / 色调 */
+    };
+    items.push(it);
+    activeId = it.id;
+    renderImgList();
+    syncItemControls(it);
+    render();
+  }
+
+  $("pickFromLib").addEventListener("click", () => {
+    switchTab("lib");
+    toast("点一张素材就用进气泡");
+  });
+
+  $("file").addEventListener("change", async (e) => {
+    const files = [...(e.target.files || [])];
+    if (!files.length) return;
+    const toLib = !$("pageLib").hidden;      /* 在素材库页上传＝存进库；其它页＝直接加到气泡 */
+    for (const f of files){
+      const url = await fileToDataUrl(f, 720);
+      if (!url) continue;
+      if (toLib) await libPut({ id: "a" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), ts: Date.now(), src: url });
+      else addItem(url);
+    }
+    e.target.value = "";
+    if (toLib){ renderLib(); toast("已存进素材库，点一下就用进气泡"); }
+    else toast(files.length > 1 ? `已加 ${files.length} 张，点缩略图切换` : "素材已放入，拖它试试");
+  });
+
+  $("delImg").addEventListener("click", () => {
+    const i = items.findIndex(it => it.id === activeId);
+    if (i < 0) return;
+    items.splice(i, 1);
+    activeId = items.length ? items[Math.max(0, i - 1)].id : null;
+    renderImgList();
+    syncItemControls(activeItem());
+    render();
+  });
+
+  function renderImgList(){
+    const box = $("imgList");
+    if (!items.length){
+      box.innerHTML = '<span class="empty-tip">还没有素材</span>';
+      return;
+    }
+    box.innerHTML = items.map((it, i) =>
+      `<button class="img-thumb${it.id === activeId ? " on" : ""}" type="button" data-pick="${it.id}">` +
+      `<img src="${it.src}" alt=""><span class="n">${i + 1}</span></button>`
+    ).join("");
+  }
+
+  /* 把选中素材的参数回填到滑块 */
+  function syncItemControls(it){
+    if (!it) { render(); return; }
+    $("imX").value = it.x; $("imY").value = it.y;
+    $("imSize").value = it.size; $("imR").value = it.rot;
+    if (it.blur > 5) it.blur = 5;
+    $("imB").value = it.blur; $("imA").value = Math.round(it.alpha * 100);
+    if ($("imBri")) $("imBri").value = it.bri || 0;
+    if ($("imSat")) $("imSat").value = (it.sat == null ? 100 : it.sat);
+    if ($("imHue")) $("imHue").value = it.hue || 0;
+    refreshRangeFill();
+    refreshRangeFill();
+    render();
+  }
+
+  $("imgList").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-pick]");
+    if (!b) return;
+    activeId = b.dataset.pick;
+    renderImgList();
+    syncItemControls(activeItem());
+  });
+
+  /* 点气泡里的素材 = 切到它；按住拖 = 挪位置（普通层和正片叠底层都要能拖） */
+  let drag = null;
+
+  function imgDown(e){
+    const el = e.target.closest(".deco-img");
+    if (!el) return;
+    e.preventDefault();
+    const it = items.find(x => x.id === el.dataset.id);
+    if (!it) return;
+    if (activeId !== it.id){
+      activeId = it.id;
+      renderImgList();
+      syncItemControls(it);
+    }
+    drag = { it, rect: bubble.getBoundingClientRect(), el };
+    el.classList.add("dragging");
+    try{ el.setPointerCapture(e.pointerId); }catch(_){}
+  }
+  function imgMove(e){
+    if (!drag) return;
+    const r = drag.rect;
+    /* ★ v794 · 镜面时整个素材层是 scaleX(-1) 的，屏幕上的左右与 it.x 相反 ⇒ 换算时先翻回来 */
+    let nx = ((e.clientX - r.left) / r.width) * 100;
+    if (S.mirror) nx = 100 - nx;
+    drag.it.x = Math.round(Math.max(-90, Math.min(190, nx)));
+    drag.it.y = Math.round(Math.max(-90, Math.min(190, ((e.clientY - r.top) / r.height) * 100)));
+    /* ★ v794 · 拖完重锚（否则 axpx 还是旧值，松手后贴纸会跳回去） */
+    anchorItem(drag.it, r.width, r.height);
+    /* 拖动时把 X/Y 滑块也带着走，不然松开后滑块还停在原位 */
+    const sx = $("imX"), sy = $("imY");
+    if (sx) sx.value = drag.it.x;
+    if (sy) sy.value = drag.it.y;
+    setRangeFill(sx); setRangeFill(sy);
+    scheduleRender();
+  }
+  function endDrag(){
+    if (!drag) return;
+    drag.el.classList.remove("dragging");
+    drag = null;
+  }
+  [floatLayer, mulLayer].forEach((layer) => {
+    layer.addEventListener("pointerdown", imgDown);
+    layer.addEventListener("pointermove", imgMove);
+    layer.addEventListener("pointerup", endDrag);
+    layer.addEventListener("pointercancel", endDrag);
+  });
+
+  /* ══ 复制 ══ */
+  function toast(msg){
+    const t = $("toast");
+    t.textContent = msg;
+    t.classList.add("on");
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => t.classList.remove("on"), 1700);
+  }
+  async function copy(text, msg){
+    try{
+      await navigator.clipboard.writeText(text);
+    }catch(_){
+      const ta = document.createElement("textarea");
+      ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+      document.body.appendChild(ta); ta.select();
+      try{ document.execCommand("copy"); }catch(__){}
+      ta.remove();
+    }
+    toast(msg || "已复制");
+  }
+  $("copyCss").addEventListener("click", () => {
+    clearTimeout(cssTimer); writeCss();          /* 拖动后 180ms 内就点复制，也别给出旧的那份 */
+    copy($("cssOut").textContent, "CSS 已复制");
+  });
+  $("copyJson").addEventListener("click", () => {
+    const out = Object.assign({}, S, {
+      items: items.map(it => Object.assign({}, it, { src: "<已上传素材，此处省略>" })),
+      shapes: shapes.map(sh => Object.assign({}, sh)),
+    });
+    copy(JSON.stringify(out, null, 2), "参数已复制");
+  });
+
+  /* ══════════════════════════════════════════════════════════
+     v748 · 底部导航 / 素材库（IndexedDB）/ 修图台（canvas 抠图）
+     ══════════════════════════════════════════════════════════ */
+
+  /* ── 素材库存取：IndexedDB，不可用就降级到内存 ── */
+  let memLib = [], libOk = true;
+  const LIB_DB = "bubble_tuner_lib";
+  function idbOpen(){
+    return new Promise((res, rej) => {
+      let req;
+      try{ req = indexedDB.open(LIB_DB, 3); }catch(e){ rej(e); return; }
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains("assets")) db.createObjectStore("assets", { keyPath: "id" });
+        if (!db.objectStoreNames.contains("shapes")) db.createObjectStore("shapes", { keyPath: "id" });   /* 捏捏台的形状库 */
+        if (!db.objectStoreNames.contains("bubbles")) db.createObjectStore("bubbles", { keyPath: "id" });  /* 气泡库 */
+      };
+      req.onsuccess = () => res(req.result);
+      req.onerror = () => rej(req.error);
+    });
+  }
+  async function libAll(){
+    try{
+      const db = await idbOpen();
+      return await new Promise((res, rej) => {
+        const q = db.transaction("assets", "readonly").objectStore("assets").getAll();
+        q.onsuccess = () => res(q.result || []);
+        q.onerror = () => rej(q.error);
+      });
+    }catch(_){ libOk = false; return memLib.slice(); }
+  }
+  async function libPut(it){
+    try{
+      const db = await idbOpen();
+      await new Promise((res, rej) => {
+        const t = db.transaction("assets", "readwrite");
+        t.objectStore("assets").put(it);
+        t.oncomplete = res;
+        t.onerror = () => rej(t.error);
+      });
+    }catch(_){ libOk = false; memLib.push(it); }
+  }
+  async function libRemove(id){
+    try{
+      const db = await idbOpen();
+      await new Promise((res, rej) => {
+        const t = db.transaction("assets", "readwrite");
+        t.objectStore("assets").delete(id);
+        t.oncomplete = res;
+        t.onerror = () => rej(t.error);
+      });
+    }catch(_){ memLib = memLib.filter(x => x.id !== id); }
+  }
+
+  /* ── tab 切换 ── */
+  const stageEl = document.querySelector(".stage"), tunePanel = document.querySelector(".panel");
+  function switchTab(name){
+    document.body.dataset.tab = name;
+    $("pageBub").hidden = name !== "bub";
+    $("pageLib").hidden = name !== "lib";
+    $("pageEdit").hidden = name !== "edit";
+    $("pageNip").hidden = name !== "niptai";
+    if (stageEl) stageEl.style.display = name === "tune" ? "" : "none";
+    if (tunePanel) tunePanel.style.display = name === "tune" ? "" : "none";
+    [...$("tabbar").children].forEach(b => b.classList.toggle("on", b.dataset.tab === name));
+    window.scrollTo(0, 0);
+    if (name === "lib") renderLib();
+    if (name === "bub") renderBubGrid();
+    if (name === "niptai") nipEnter();
+  }
+  $("tabbar").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-tab]");
+    if (b) switchTab(b.dataset.tab);
+  });
+
+  /* ── 素材库渲染 ── */
+  async function renderLib(){
+    const grid = $("libGrid");
+    if (!grid) return;
+    const all = (await libAll()).sort((a, b) => b.ts - a.ts);
+    if (!all.length){
+      grid.innerHTML = '<div class="lib-empty">还没有存过素材<br>去「修图台」抠一张试试</div>';
+      return;
+    }
+    grid.innerHTML = all.map(it =>
+      '<div class="lib-item" data-id="' + it.id + '">' +
+      '<img src="' + it.src + '" alt="">' +
+      '<button class="del" type="button" data-del="' + it.id + '">×</button></div>'
+    ).join("");
+  }
+  $("libGrid").addEventListener("click", async (e) => {
+    const del = e.target.closest("[data-del]");
+    if (del){
+      await libRemove(del.dataset.del);
+      renderLib();
+      return;
+    }
+    const item = e.target.closest("[data-id]");
+    if (!item) return;
+    const all = await libAll();
+    const it = all.find(x => x.id === item.dataset.id);
+    if (!it) return;
+    addItem(it.src);
+    switchTab("tune");
+    toast("已加到气泡，可拖动");
+  });
+
+  /* ── 修图台 ── */
+  const cv = $("cv"), cx = cv.getContext("2d");
+  const edWrap = $("edWrap"), cropBox = $("cropBox");
+  let edBase = null, edSrc = null, edTool = "crop", edHistory = [],
+      edDrawing = false, edLast = null, edBrush = 36, edTol = 32,
+      cropA = null, cropR = null, edLoaded = false;
+
+  function edPos(e){
+    const r = cv.getBoundingClientRect();
+    return {
+      x: Math.max(0, Math.min(cv.width, (e.clientX - r.left) * cv.width / r.width)),
+      y: Math.max(0, Math.min(cv.height, (e.clientY - r.top) * cv.height / r.height)),
+    };
+  }
+  function edPush(){
+    try{
+      edHistory.push(cv.toDataURL("image/png"));
+      if (edHistory.length > 12) edHistory.shift();
+    }catch(_){}
+  }
+  function edRebase(){
+    const c = document.createElement("canvas");
+    c.width = cv.width; c.height = cv.height;
+    c.getContext("2d").drawImage(cv, 0, 0);
+    edBase = c;
+  }
+  function edLoad(src){
+    cv.hidden = true;
+    const im = new Image();
+    im.onload = () => {
+      const k = Math.min(1, 900 / Math.max(im.width, im.height));
+      cv.width = Math.max(1, Math.round(im.width * k));
+      cv.height = Math.max(1, Math.round(im.height * k));
+      cx.clearRect(0, 0, cv.width, cv.height);
+      cx.drawImage(im, 0, 0, cv.width, cv.height);
+      edSrc = src; edHistory = []; cropA = null; cropR = null;
+      cropBox.hidden = true; $("edCropOk").hidden = true;
+      $("edTip").hidden = true;
+      edWrap.style.minHeight = "0";
+      edLoaded = true;
+      cv.hidden = false;
+      edRebase();
+      edViewReset();          /* ★ v794 · 换图/回原图都回到 1× */
+    };
+    im.src = src;
+  }
+  function edUndo(){
+    if (!edLoaded) return;
+    if (!edHistory.length){ toast("已经是最早那一步了"); return; }
+    const url = edHistory.pop();
+    const im = new Image();
+    im.onload = () => {
+      cv.width = im.width; cv.height = im.height;
+      cx.clearRect(0, 0, cv.width, cv.height);
+      cx.drawImage(im, 0, 0);
+      edRebase();
+    };
+    im.src = url;
+  }
+  function edReset(){
+    if (!edSrc){ toast("先选一张图"); return; }
+    edLoad(edSrc);
+    toast("已回到原图");
+  }
+  function edSetTool(t){
+    edTool = t;
+    [...$("edTools").children].forEach(b => b.classList.toggle("on", b.dataset.tool === t));
+    $("brushRow").hidden = !(t === "brush" || t === "eraser");
+    $("pickRow").hidden = t !== "magic";
+    cv.dataset.tool = t;
+    cropA = null; cropR = null; cropBox.hidden = true;
+    if (t !== "crop") $("edCropOk").hidden = true;
+  }
+  $("edTools").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-tool]");
+    if (b) edSetTool(b.dataset.tool);
+  });
+
+  /* 笔刷：画笔＝抠成透明，橡皮＝把原图那块擦回来 */
+  function edStamp(x, y, r){
+    cx.save();
+    if (edTool === "brush"){
+      cx.globalCompositeOperation = "destination-out";
+      const g = cx.createRadialGradient(x, y, r * 0.5, x, y, r);
+      g.addColorStop(0, "rgba(0,0,0,1)");
+      g.addColorStop(1, "rgba(0,0,0,0)");
+      cx.fillStyle = g;
+      cx.beginPath(); cx.arc(x, y, r, 0, Math.PI * 2); cx.fill();
+    } else if (edBase){
+      cx.beginPath(); cx.arc(x, y, r, 0, Math.PI * 2); cx.clip();
+      cx.drawImage(edBase, 0, 0, cv.width, cv.height);
+    }
+    cx.restore();
+  }
+  function edPaint(e){
+    const p = edPos(e);
+    const rr = cv.getBoundingClientRect();
+    const scale = cv.width / Math.max(1, rr.width);
+    const r = Math.max(1, (edBrush / 2) * scale);
+    const from = edLast || p;
+    const dx = p.x - from.x, dy = p.y - from.y;
+    const steps = Math.max(1, Math.ceil(Math.hypot(dx, dy) / Math.max(1, r * 0.45)));
+    for (let i = 1; i <= steps; i++) edStamp(from.x + dx * i / steps, from.y + dy * i / steps, r);
+    edLast = p;
+  }
+
+  /* 裁剪框 */
+  function edDrawCrop(){
+    if (!cropR){ cropBox.hidden = true; return; }
+    const r = cv.getBoundingClientRect(), w = edWrap.getBoundingClientRect();
+    const sx = r.width / cv.width, sy = r.height / cv.height;
+    cropBox.hidden = false;
+    cropBox.style.left = (r.left - w.left + cropR.x * sx) + "px";
+    cropBox.style.top = (r.top - w.top + cropR.y * sy) + "px";
+    cropBox.style.width = Math.max(2, cropR.w * sx) + "px";
+    cropBox.style.height = Math.max(2, cropR.h * sy) + "px";
+  }
+  function edApplyCrop(){
+    if (!cropR || cropR.w < 6 || cropR.h < 6){ toast("先把裁剪框拉大一点"); return; }
+    const r = cropR;
+    const c = document.createElement("canvas");
+    c.width = Math.max(1, Math.round(r.w));
+    c.height = Math.max(1, Math.round(r.h));
+    c.getContext("2d").drawImage(cv, r.x, r.y, r.w, r.h, 0, 0, c.width, c.height);
+    edPush();
+    cv.width = c.width; cv.height = c.height;
+    cx.clearRect(0, 0, cv.width, cv.height);
+    cx.drawImage(c, 0, 0);
+    edRebase();
+    cropR = null; cropBox.hidden = true; $("edCropOk").hidden = true;
+    /* ★★ v797 · 裁剪后必须复位视图（缩放/平移归 1×）。
+       v794 给 canvas 挂了 transform 做双指缩放，cropR 记的是 canvas 内部像素（裁对了），
+       但视图还停在放大/平移的位置 ⇒ 看到的是「刚裁出来那块内容的 2× 放大、只露一角」，
+       现象是「放大后裁还是放大的样子，缩小后就对了」。 */
+    edViewReset();
+    toast("已裁剪");
+  }
+
+  /* 吸色剔除：从点击处向相连像素扩散，容差内变透明，边缘留一点软过渡 */
+  function edKnock(tr, tg, tb, tol, sx, sy, box){
+    const W = cv.width, H = cv.height;
+    const bx0 = box ? Math.floor(box.x) : 0, by0 = box ? Math.floor(box.y) : 0;
+    const bx1 = box ? Math.ceil(box.x + box.w) : W, by1 = box ? Math.ceil(box.y + box.h) : H;
+    const img = cx.getImageData(0, 0, W, H);
+    const d = img.data;
+    const seen = new Uint8Array(W * H);
+    const soft = Math.max(3, tol * 0.45);
+    const stack = [sy * W + sx];
+    while (stack.length){
+      const idx = stack.pop();
+      if (seen[idx]) continue;
+      seen[idx] = 1;
+      if (box){
+        const px = idx % W, py = (idx / W) | 0;
+        if (px < bx0 || px > bx1 || py < by0 || py > by1) continue;   /* 出了选区就停，不外溢 */
+      }
+      const o = idx * 4;
+      if (d[o + 3] === 0) continue;
+      const dr = d[o] - tr, dg = d[o + 1] - tg, db = d[o + 2] - tb;
+      const dist = Math.sqrt(dr * dr + dg * dg + db * db);
+      if (dist > tol + soft) continue;
+      if (dist > tol){
+        const a = Math.round(((dist - tol) / soft) * 255);
+        if (a < d[o + 3]) d[o + 3] = a;
+      } else {
+        d[o + 3] = 0;
+      }
+      const x = idx % W, y = (idx / W) | 0;
+      if (x > 0) stack.push(idx - 1);
+      if (x < W - 1) stack.push(idx + 1);
+      if (y > 0) stack.push(idx - W);
+      if (y < H - 1) stack.push(idx + W);
+    }
+    cx.putImageData(img, 0, 0);
+  }
+  function edDoPick(e){
+    const p = edPos(e);
+    const d = cx.getImageData(Math.floor(p.x), Math.floor(p.y), 1, 1).data;
+    if (d[3] === 0){ toast("这里是透明的"); return; }
+    edPush();
+    edKnock(d[0], d[1], d[2], edTol, Math.floor(p.x), Math.floor(p.y));   /* 不传框＝全图连通域，魔棒行为 */
+    toast("这块颜色剔掉了（可撤销）");
+  }
+
+  /* ★ v794 · 修图台双指缩放 / 双指平移（需求：修图也能双指放大缩小）
+     做法＝给 canvas 加 transform（不改任何绘制坐标）：edPos() 用的是
+     getBoundingClientRect()，缩放后它自动按新尺寸反算 ⇒ 画笔/魔术棒/裁剪框全都跟着对。
+     单指照旧画；第二根手指一落就放弃这一笔（已画的可以撤销）并进缩放模式。 */
+  let edZ = 1, edTx = 0, edTy = 0;
+  const edPtrs = new Map();
+  let edPinch = null;
+  function edApplyView(){
+    cv.style.transform = "translate(" + edTx + "px," + edTy + "px) scale(" + edZ + ")";
+  }
+  function edPt(){
+    const a = [...edPtrs.values()];
+    return { d: Math.hypot(a[0].x - a[1].x, a[0].y - a[1].y) || 1,
+             mx: (a[0].x + a[1].x) / 2, my: (a[0].y + a[1].y) / 2 };
+  }
+  function edViewReset(){
+    edZ = 1; edTx = 0; edTy = 0; edApplyView();
+  }
+
+  cv.addEventListener("pointerdown", (e) => {
+    edPtrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (edPtrs.size >= 2){
+      if (edPinch) return;
+      edEnd();                                  /* 放弃这一笔（cropA 也一起收掉） */
+      const wr = edWrap.getBoundingClientRect(), q = edPt();
+      edPinch = { z0: edZ, tx0: edTx, ty0: edTy, d0: q.d, mx0: q.mx - wr.left, my0: q.my - wr.top };
+      try{ cv.setPointerCapture(e.pointerId); }catch(_){}
+      return;
+    }
+    if (!edLoaded) { edPtrs.delete(e.pointerId); toast("先选一张图"); return; }
+    e.preventDefault();
+    try{ cv.setPointerCapture(e.pointerId); }catch(_){}
+    if (edTool === "magic"){ edDoPick(e); return; }
+    if (edTool === "crop"){
+      cropA = edPos(e); cropR = null; cropBox.hidden = true;
+      $("edCropOk").hidden = true;
+      return;
+    }
+    edPush();
+    edDrawing = true; edLast = null;
+    edPaint(e);
+  });
+  cv.addEventListener("pointermove", (e) => {
+    if (edPtrs.has(e.pointerId)) edPtrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (edPinch && edPtrs.size >= 2){
+      const wr = edWrap.getBoundingClientRect(), q = edPt();
+      let z = Math.max(1, Math.min(4, edPinch.z0 * q.d / edPinch.d0));
+      const sc = z / edPinch.z0;
+      edZ = z;
+      edTx = (q.mx - wr.left) - (edPinch.mx0 - edPinch.tx0) * sc;
+      edTy = (q.my - wr.top) - (edPinch.my0 - edPinch.ty0) * sc;
+      if (z <= 1.001){ edZ = 1; edTx = 0; edTy = 0; }
+      edApplyView();
+      return;
+    }
+    if (!cv.width) return;
+    if (cropA){
+      const p = edPos(e);
+      cropR = {
+        x: Math.min(cropA.x, p.x), y: Math.min(cropA.y, p.y),
+        w: Math.abs(p.x - cropA.x), h: Math.abs(p.y - cropA.y),
+      };
+      edDrawCrop();
+      return;
+    }
+    if (edDrawing) edPaint(e);
+  });
+  const edEnd = () => {
+    if (cropA){
+      cropA = null;
+      if (cropR && cropR.w > 8 && cropR.h > 8) $("edCropOk").hidden = false;
+      else { cropR = null; cropBox.hidden = true; }
+    }
+    edDrawing = false; edLast = null;
+  };
+  const edUp = (e) => {
+    if (e && e.pointerId != null) edPtrs.delete(e.pointerId);
+    if (edPtrs.size < 2) edPinch = null;
+    edEnd();
+  };
+  cv.addEventListener("pointerup", edUp);
+  cv.addEventListener("pointercancel", edUp);
+  cv.addEventListener("pointerleave", (e) => { if (e.pointerType !== "mouse") edPtrs.delete(e.pointerId); });
+  /* 双击复位（缩进去了出不来的时候有救） */
+  cv.addEventListener("dblclick", edViewReset);
+
+  /* 导出 / 存取 */
+  function edExport(max){
+    const k = Math.min(1, max / Math.max(cv.width, cv.height));
+    const c = document.createElement("canvas");
+    c.width = Math.max(1, Math.round(cv.width * k));
+    c.height = Math.max(1, Math.round(cv.height * k));
+    c.getContext("2d").drawImage(cv, 0, 0, c.width, c.height);
+    return c.toDataURL("image/png");
+  }
+  $("edFile").addEventListener("change", (e) => {
+    const f = e.target.files && e.target.files[0];
+    if (!f) return;
+    const fr = new FileReader();
+    fr.onload = () => edLoad(String(fr.result || ""));
+    fr.readAsDataURL(f);
+    e.target.value = "";
+  });
+  $("edUndo").addEventListener("click", edUndo);
+  $("edReset").addEventListener("click", edReset);
+  $("edCropOk").addEventListener("click", edApplyCrop);
+  $("edSave").addEventListener("click", async () => {
+    if (!edLoaded){ toast("先选一张图"); return; }
+    const url = edExport(640);
+    await libPut({ id: "a" + Date.now().toString(36), ts: Date.now(), src: url, w: cv.width, h: cv.height });
+    renderLib();
+    toast(libOk ? "已存进素材库" : "已存（本机不支持持久化，仅本次会话）");
+  });
+  $("edUse").addEventListener("click", () => {
+    if (!edLoaded){ toast("先选一张图"); return; }
+    addItem(edExport(720));
+    switchTab("tune");
+    toast("已加到气泡，可拖动");
+  });
+
+  /* 笔刷光标：桌面悬停、手指按下滑动时都能看到笔有多大 */
+  const dotEl = $("brushDot");
+  function dotMove(e){
+    if (edTool !== "brush" && edTool !== "eraser") { dotEl.hidden = true; return; }
+    dotEl.hidden = false;
+    dotEl.style.width = edBrush + "px";
+    dotEl.style.height = edBrush + "px";
+    dotEl.style.left = e.clientX + "px";
+    dotEl.style.top = e.clientY + "px";
+  }
+  cv.addEventListener("pointerdown", dotMove);
+  cv.addEventListener("pointermove", dotMove);
+  cv.addEventListener("pointerleave", () => { dotEl.hidden = true; });
+  window.addEventListener("pointerup", () => { dotEl.hidden = true; });
+
+  const bsEl = $("bs"), tolEl = $("tol");
+  bsEl.addEventListener("input", () => {
+    edBrush = +bsEl.value;
+    $("bsVal").textContent = edBrush + "px";
+    setRangeFill(bsEl);          /* 这行之前漏了 —— 修图台的滑条填色不跟着动就是它 */
+  });
+  tolEl.addEventListener("input", () => {
+    edTol = +tolEl.value;
+    $("tolVal").textContent = edTol;
+    setRangeFill(tolEl);
+  });
+  bsEl.dispatchEvent(new Event("input"));
+  tolEl.dispatchEvent(new Event("input"));
+
+
+  /* ══════════════════════════════════════════════════════════
+     v755 · 预览行数 / 捏捏台（自定义外轮廓）/ 导出 zip
+     ══════════════════════════════════════════════════════════ */
+
+  /* ── 预览行数 ── */
+  const PREVIEW_TEXTS = {
+    1: "在的，我在呀。",
+    2: "这是一段两行的示例文字，用来看看气泡在稍长内容下的样子。",
+    3: "这是一段三行的示例文字，正好看看长句子的时候圆角、阴影和内边距还站不站得住。",
+  };
+  /* ★★ v802 · 「几行」要真的是几行：手机屏窄，同一段文案会多折一行
+     ⇒ 2 行档显示 3 行、3 行档显示 4 行。超过 N 行就二分截断并补省略号；
+     完整原文记在 dataset.full，导出/存库取原文。 */
+  function fitPreviewLines(n){
+    const full = PREVIEW_TEXTS[n] || PREVIEW_TEXTS[2];
+    btext.dataset.full = full;
+    btext.textContent = full;
+    const lh = parseFloat(getComputedStyle(btext).lineHeight) || 21;
+    const maxH = lh * n + 1.5;
+    if (btext.scrollHeight <= maxH) return;
+    let lo = 0, hi = full.length;
+    while (lo < hi){
+      const mid = (lo + hi + 1) >> 1;
+      btext.textContent = full.slice(0, mid) + "…";
+      if (btext.scrollHeight <= maxH) lo = mid; else hi = mid - 1;
+    }
+    btext.textContent = full.slice(0, Math.max(1, lo)) + "…";
+  }
+
+  $("lineSeg").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-lines]");
+    if (!btn) return;
+    [...$("lineSeg").children].forEach(x => x.classList.toggle("on", x === btn));
+    const n = +btn.dataset.lines;
+    bubble.dataset.lines = n;
+    render();
+    requestAnimationFrame(() => fitPreviewLines(n));
+  });
+
+  let fitT = 0;
+  window.addEventListener("resize", () => {
+    clearTimeout(fitT);
+    fitT = setTimeout(() => fitPreviewLines(+bubble.dataset.lines || 1), 160);
+  });
+
+  /* ★ v794 · 镜面开关：只翻轮廓/形状/素材层，文字不翻 */
+  $("mirrorBtn").addEventListener("click", () => {
+    S.mirror = !S.mirror;
+    $("mirrorBtn").classList.toggle("on", !!S.mirror);
+    render();
+    toast(S.mirror ? "镜面打开了（左右翻）" : "镜面关掉");
+  });
+
+  requestAnimationFrame(() => fitPreviewLines(1));
+
+  /* ── 自定义轮廓：SVG 画底/边/内阴影/外阴影，壳只留背景模糊 ── */
+  /* 注意：SVG 的 points 不认百分比，只能用 viewBox 里的数字；clip-path 用百分比 */
+  /* ★ v781 · clip 采样加密：原样输出 96 个顶点的 polygon —— clip-path 的 polygon 是
+     **直线连接**，圆弧处全是折线"直挺挺的直线""两个突兀的角"就是它；
+     捏捏台预览看着圆润是因为预览画的是 nipD 的贝塞尔 path）。
+     ⇒ 先按 Catmull-Rom（和 nipD 同一公式）把曲线离散成 480 点再输出 polygon，
+     预览 / 导出 / 真机三处共用这一份，任何尺寸下点距 <0.3% 都是平滑弧。 */
+  function sqSmooth(pts, per){
+    const n = pts.length, P = (i) => pts[(i + n) % n], out = [];
+    const steps = per || 5;
+    for (let i = 0; i < n; i++){
+      const p0 = P(i - 1), p1 = P(i), p2 = P(i + 1), p3 = P(i + 2);
+      for (let t = 0; t < steps; t++){
+        const s = t / steps, s2 = s * s, s3 = s2 * s;
+        out.push([
+          0.5 * ((2 * p1[0]) + (-p0[0] + p2[0]) * s + (2 * p0[0] - 5 * p1[0] + 4 * p2[0] - p3[0]) * s2 + (-p0[0] + 3 * p1[0] - 3 * p2[0] + p3[0]) * s3),
+          0.5 * ((2 * p1[1]) + (-p0[1] + p2[1]) * s + (2 * p0[1] - 5 * p1[1] + 4 * p2[1] - p3[1]) * s2 + (-p0[1] + 3 * p1[1] - 3 * p2[1] + p3[1]) * s3),
+        ]);
+      }
+    }
+    return out;
+  }
+  /* ★★★ v791 · 轮廓纵向「顶/底固定、中段拉伸」—— 换行数不再把耳朵和尾巴扯变形
+     病根：捏出来的轮廓是**按百分比铺满气泡框**的。同一颗气泡，1 行 52px、3 行 200px，
+     耳朵（y<30%）被拉成泪滴、尾巴（y>70%）扯成一条长弧（截图就是这样）。
+     做法：把 y 分成 0~30% / 30~70% / 70~100% 三段 —— 上下两段映射成**固定像素**
+     （= 设计基准高 refH 的 30%），中间段吃掉多出来的高度，形状只在中段被拉直。
+     refH 等于当前高度时是恒等变换（一点都不动），所以旧气泡不受影响。
+     ★ 只动 y：气泡宽由最长那行决定，换行数时宽度基本不变，横向不值得动。 */
+  function sqRemapY(y, ft, fb){
+    if (y <= 0.3) return ft * (y / 0.3);
+    if (y >= 0.7) return (1 - fb) + fb * ((y - 0.7) / 0.3);
+    return ft + (1 - ft - fb) * ((y - 0.3) / 0.4);
+  }
+  function sqPts(pts, H){
+    const smooth = sqSmooth(pts, 5);
+    if (!H) return smooth;
+    const refH = (S.sq && S.sq.refH) || H;      /* 没记基准就按当前高 ⇒ 等于不变形 */
+    const f = Math.min(0.46, 0.3 * refH / H);
+    return smooth.map(p => [p[0], sqRemapY(p[1], f, f)]);
+  }
+  function sqAttrPct(pts, H){
+    return sqPts(pts, H).map(p => (p[0] * 100).toFixed(2) + "% " + (p[1] * 100).toFixed(2) + "%").join(",");
+  }
+  function sqAttrNum(pts, H){
+    /* ★★ v787 · 必须跟 sqAttrPct 一样先过 sqSmooth：气泡底色/描边/内阴影都画在这张 SVG 上
+       （bfillPoly/blinePoly/binnerPoly），v781 只平滑了 clip-path，**这里仍是 96 个原始顶点** ⇒
+       调参器预览里底色轮廓是折线（「捏好的弧度用到气泡台变成很尖锐的直线」）。
+       两处共用同一份 480 点，预览与真机才真的同构。 */
+    return sqPts(pts, H).map(p => (p[0] * 100).toFixed(2) + "," + (p[1] * 100).toFixed(2)).join(" ");
+  }
+  const sqPointsAttr = sqAttrPct;
+  function applySquishy(on){
+    if (bubble.classList.contains("squishy") !== !!on) bubble.classList.toggle("squishy", !!on);
+    if (!on){
+      sqCache = null;
+      setStyle(fill, "clipPath", "none");
+      setStyle(clip, "clipPath", "none");
+      setStyle(mulLayer, "clipPath", "none");
+      setStyle(bsvg, "filter", "none");
+      return;
+    }
+    /* ★ v791 · 传当前气泡实测高：轮廓按「顶/底固定、中段拉伸」重算，换行数不变形 */
+    const H = bubble.getBoundingClientRect().height || 0;
+    const attrNum = sqAttrNum(S.sq.pts, H);
+    if (attrNum !== sqCache){
+      sqCache = attrNum;
+      bfillPoly.setAttribute("points", attrNum);
+      blinePoly.setAttribute("points", attrNum);
+      binnerPoly.setAttribute("points", attrNum);
+      bclipPoly.setAttribute("points", attrNum);
+    }
+    const poly = "polygon(" + sqAttrPct(S.sq.pts, H) + ")";
+    setStyle(fill, "clipPath", poly);
+    setStyle(clip, "clipPath", poly);
+    setStyle(mulLayer, "clipPath", poly);
+
+    setStyle(bfillPoly, "fill", rgba(S.bg, S.bgA));
+
+    if (S.bw > 0){
+      setStyle(blinePoly, "stroke", rgba(S.lineCol, S.lineA));
+      setStyle(blinePoly, "strokeWidth", S.bw + "px");
+      setStyle(blinePoly, "display", "");
+    } else setStyle(blinePoly, "display", "none");
+
+    if (S.inA > 0){
+      setStyle(binnerPoly, "stroke", rgba(S.inCol, S.inA));
+      setStyle(binnerPoly, "strokeWidth", Math.max(2.5, S.inB) + "px");
+      setStyle(binnerPoly, "filter", "blur(" + Math.max(1, S.inB * 0.6) + "px)");
+      setStyle(binnerPoly, "display", "");
+    } else setStyle(binnerPoly, "display", "none");
+
+    const f = [];
+    if (S.eb > 0) f.push("blur(" + S.eb + "px)");
+    if (S.shA > 0) f.push("drop-shadow(" + S.shX + "px " + S.shY + "px " + (S.shB / 2) + "px " + rgba(S.shCol, S.shA) + ")");
+    setStyle(bsvg, "filter", f.length ? f.join(" ") : "none");
+  }
+
+  /* ── 捏捏台 ── */
+  const nipStage = $("nipStage"), nipZoomEl = $("nipZoom");
+  const nipGuide = $("nipGuide"), nipPath = $("nipPath");
+  const NIP_N = 96, NIP_ZMAX = 2.8;
+  let nipPts = [], nipBasePts = null, nipDrag = null, nipHist = [];
+  /* 视图：双指张合缩放、两指同移平移。坐标一律经它反算回形状空间 */
+  let nipView = { z: 1, x: 0, y: 0 };
+  let nipSens = 1, nipSig = 3.4;          /* 捏的灵敏度 / 一根手指带动多宽的一段 */
+  let nipBaseR = 22;                       /* ★ v781 · 基础形的圆角（捏捏台「基础圆润度」滑条） */
+  const nipPtrs = new Map();              /* pointerId -> {x,y} */
+  let nipPinch = null;
+
+  function nipResample(raw, n, aspect){
+    const d = [0];
+    for (let i = 1; i <= raw.length; i++){
+      const a = raw[i - 1], b = raw[i % raw.length];
+      d.push(d[i - 1] + Math.hypot((b[0] - a[0]) * aspect, b[1] - a[1]));
+    }
+    const total = d[raw.length], out = [];
+    let j = 0;
+    for (let k = 0; k < n; k++){
+      const target = total * k / n;
+      while (j < d.length - 2 && d[j + 1] < target) j++;
+      const a = raw[j], b = raw[(j + 1) % raw.length];
+      const seg = Math.max(1e-9, d[j + 1] - d[j]);
+      const t = Math.min(1, (target - d[j]) / seg);
+      out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+    }
+    return out;
+  }
+
+  function nipBase(){
+    /* ★ v781 · 基础圆润度可调（原来写死 R=22）：0＝方角矩形，50 接近胶囊 */
+    const W = 300, H = 100, R = nipBaseR;
+    const rx = R / W, ry = R / H, raw = [];
+    const arc = (cx, cy, a0, a1, steps) => {
+      for (let i = 0; i <= steps; i++){
+        const a = a0 + (a1 - a0) * i / steps;
+        raw.push([cx + rx * Math.cos(a), cy + ry * Math.sin(a)]);
+      }
+    };
+    if (R <= 0.5){
+      /* 方角：四个直角，各采 13 个点保持拓扑 */
+      raw.push([0, 0], [0.25, 0], [0.5, 0], [0.75, 0], [1, 0],
+               [1, 0.25], [1, 0.5], [1, 0.75], [1, 1],
+               [0.75, 1], [0.5, 1], [0.25, 1], [0, 1],
+               [0, 0.75], [0, 0.5], [0, 0.25]);
+    } else {
+      arc(1 - rx, ry, -Math.PI / 2, 0, 12);
+      arc(1 - rx, 1 - ry, 0, Math.PI / 2, 12);
+      arc(rx, 1 - ry, Math.PI / 2, Math.PI, 12);
+      arc(rx, ry, Math.PI, Math.PI * 1.5, 12);
+    }
+    return nipResample(raw, NIP_N, W / H);
+  }
+
+  function nipD(pts){
+    const n = pts.length, P = (i) => pts[(i + n) % n];
+    let d = "M" + (P(0)[0] * 100).toFixed(2) + " " + (P(0)[1] * 100).toFixed(2);
+    for (let i = 0; i < n; i++){
+      const p0 = P(i - 1), p1 = P(i), p2 = P(i + 1), p3 = P(i + 2);
+      const c1x = p1[0] + (p2[0] - p0[0]) / 6, c1y = p1[1] + (p2[1] - p0[1]) / 6;
+      const c2x = p2[0] - (p3[0] - p1[0]) / 6, c2y = p2[1] - (p3[1] - p1[1]) / 6;
+      d += "C" + (c1x * 100).toFixed(2) + " " + (c1y * 100).toFixed(2) + " "
+             + (c2x * 100).toFixed(2) + " " + (c2y * 100).toFixed(2) + " "
+             + (p2[0] * 100).toFixed(2) + " " + (p2[1] * 100).toFixed(2);
+    }
+    return d + "Z";
+  }
+
+  function nipDraw(){
+    if (!nipBasePts) nipBasePts = nipBase();
+    if (!nipPts.length) nipPts = nipBase();
+    nipPath.setAttribute("d", nipD(nipPts));
+    nipGuide.setAttribute("d", nipD(nipBasePts));
+  }
+
+  /* ── 视图（捏捏台内部坐标系）── */
+  function nipApplyView(){
+    nipZoomEl.style.transform =
+      "translate(" + nipView.x.toFixed(2) + "px," + nipView.y.toFixed(2) + "px) scale(" + nipView.z.toFixed(3) + ")";
+    const el = $("nipZoomVal");
+    if (el) el.textContent = Math.round(nipView.z * 100) + "%";
+  }
+  /* stage 坐标 → 形状空间（0..1）；偏移和缩放都吃掉，放大后捏也准 */
+  function nipNorm(e){
+    const r = nipStage.getBoundingClientRect();
+    const dw = nipZoomEl.offsetWidth || 1, dh = nipZoomEl.offsetHeight || 1;
+    const wx = (e.clientX - r.left - nipZoomEl.offsetLeft - nipView.x) / nipView.z;
+    const wy = (e.clientY - r.top - nipZoomEl.offsetTop - nipView.y) / nipView.z;
+    return [
+      Math.max(-0.9, Math.min(1.9, wx / dw)),
+      Math.max(-0.9, Math.min(1.9, wy / dh)),
+    ];
+  }
+  function nipWorld(lx, ly){
+    return {
+      x: (lx - nipZoomEl.offsetLeft - nipView.x) / nipView.z,
+      y: (ly - nipZoomEl.offsetTop - nipView.y) / nipView.z,
+    };
+  }
+  function nipNearest(p){
+    let best = 0, bd = Infinity;
+    nipPts.forEach((q, i) => {
+      const d = Math.hypot((q[0] - p[0]) * 3, q[1] - p[1]);
+      if (d < bd){ bd = d; best = i; }
+    });
+    return best;
+  }
+
+  function nipPushUndo(){
+    nipHist.push(nipPts.map(q => q.slice()));
+    if (nipHist.length > 24) nipHist.shift();
+  }
+
+  /* ── 双指：缩放 + 平移 ── */
+  function nipTwo(){
+    const a = [...nipPtrs.values()];
+    return {
+      d: Math.max(1, Math.hypot(a[0].x - a[1].x, a[0].y - a[1].y)),
+      cx: (a[0].x + a[1].x) / 2, cy: (a[0].y + a[1].y) / 2,
+    };
+  }
+  function nipPinchStart(){
+    const t = nipTwo(), r = nipStage.getBoundingClientRect();
+    const w = nipWorld(t.cx - r.left, t.cy - r.top);
+    return { d: t.d, z: nipView.z, wx: w.x, wy: w.y };
+  }
+  function nipPinchMove(){
+    const t = nipTwo(), r = nipStage.getBoundingClientRect();
+    const z = Math.max(1, Math.min(NIP_ZMAX, nipPinch.z * t.d / nipPinch.d));
+    nipView.z = z;
+    nipView.x = (t.cx - r.left) - nipZoomEl.offsetLeft - nipPinch.wx * z;
+    nipView.y = (t.cy - r.top) - nipZoomEl.offsetTop - nipPinch.wy * z;
+    nipApplyView();
+  }
+  function nipZoomBy(k){
+    const z = Math.max(1, Math.min(NIP_ZMAX, nipView.z * k));
+    if (Math.abs(z - nipView.z) < 1e-4) return;
+    const cx = nipZoomEl.offsetLeft + nipZoomEl.offsetWidth / 2;
+    const cy = nipZoomEl.offsetTop + nipZoomEl.offsetHeight / 2;
+    const w = nipWorld(cx, cy);
+    nipView.z = z;
+    nipView.x = cx - nipZoomEl.offsetLeft - w.x * z;
+    nipView.y = cy - nipZoomEl.offsetTop - w.y * z;
+    nipApplyView();
+  }
+
+  /* ── 单指：捏 ── */
+  nipStage.addEventListener("pointerdown", (e) => {
+    if (!nipPts.length) nipPts = nipBase();
+    e.preventDefault();
+    nipPtrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    try{ nipStage.setPointerCapture(e.pointerId); }catch(_){}
+    if (nipPtrs.size === 1){
+      nipPushUndo();
+      const p = nipNorm(e);
+      if (nipHealOn){
+        /* 复原笔：按下就涂一笔（不改顶点索引，按屏幕距离算） */
+        nipHealAt(p);
+        nipDraw();
+        nipDrag = { heal: true, last: p };
+      } else {
+        nipDrag = { idx: nipNearest(p), last: p };
+      }
+    } else if (nipPtrs.size === 2){
+      nipDrag = null;              /* 第二根手指落下＝改缩放，别一边捏一边缩 */
+      nipPinch = nipPinchStart();
+    }
+  });
+  nipStage.addEventListener("pointermove", (e) => {
+    if (!nipPtrs.has(e.pointerId)) return;
+    nipPtrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (nipPinch && nipPtrs.size >= 2){ nipPinchMove(); return; }
+    if (!nipDrag) return;
+
+    const p = nipNorm(e);
+    if (nipDrag.heal){
+      nipHealSeg(nipDrag.last, p);
+      nipDrag.last = p;
+      nipDraw();
+      return;
+    }
+    const dx = (p[0] - nipDrag.last[0]) * nipSens;
+    const dy = (p[1] - nipDrag.last[1]) * nipSens;
+    if (!dx && !dy) return;
+    const n = nipPts.length, idx = nipDrag.idx, sig = Math.max(0.4, nipSig);   /* σ=0 会 0/0 变 NaN，兜个底 */
+    for (let k = 0; k < n; k++){
+      let dd = Math.abs(k - idx); dd = Math.min(dd, n - dd);
+      const w = Math.exp(-(dd * dd) / (2 * sig * sig));
+      if (w < 0.02) continue;
+      /* 往外放宽到 30% / 55%（主要是往外捏），往里也能收 */
+      nipPts[k][0] = Math.max(-0.30, Math.min(1.30, nipPts[k][0] + dx * w));
+      nipPts[k][1] = Math.max(-0.55, Math.min(1.55, nipPts[k][1] + dy * w));
+    }
+    nipDrag.last = p;
+    nipDraw();
+  });
+  const nipUp = (e) => {
+    nipPtrs.delete(e.pointerId);
+    if (nipPtrs.size < 2) nipPinch = null;
+    if (!nipPtrs.size) nipDrag = null;
+  };
+  nipStage.addEventListener("pointerup", nipUp);
+  nipStage.addEventListener("pointercancel", nipUp);
+
+  $("nipZoomIn").addEventListener("click", () => nipZoomBy(1.4));
+  $("nipZoomOut").addEventListener("click", () => nipZoomBy(1 / 1.4));
+  $("nipZoomReset").addEventListener("click", () => {
+    nipView = { z: 1, x: 0, y: 0 }; nipApplyView();
+  });
+  $("nipSens").addEventListener("input", (e) => {
+    nipSens = +e.target.value / 100;                 /* 0 ~ 1× —— 灵敏度不需要那么高 */
+    $("nipSensVal").textContent = nipSens.toFixed(2).replace(/0$/, "") + "×";
+    setRangeFill(e.target);
+  });
+  $("nipRng").addEventListener("input", (e) => {
+    nipSig = +e.target.value / 10;                   /* 0 ~ 3.4（原来默认那个值就是上限） */
+    $("nipRngVal").textContent = nipSig <= 0.05 ? "无" : nipSig < 1.3 ? "窄" : nipSig < 2.5 ? "中" : "宽";
+    setRangeFill(e.target);
+  });
+  /* ★ v781 · 基础圆润度：拖动即重铺基础形（当前没捏过的直接换底子；捏过的点「回基础形」再用新的） */
+  $("nipRad").addEventListener("input", (e) => {
+    nipBaseR = +e.target.value;
+    $("nipRadVal").textContent = String(nipBaseR);
+    setRangeFill(e.target);
+    /* ★ v797 · 基础形当场重建：复原笔的目标就是它，否则会退回旧圆角；
+       虚线（guide）也跟着新基础形走。 */
+    const oldBase = nipBasePts;
+    nipBasePts = nipBase();
+    if (!nipDrag && nipPts.length){
+      const squeezed = nipPts.some((q, i) => {
+        const b = oldBase ? oldBase[i] : null;
+        return b ? Math.hypot(q[0] - b[0], q[1] - b[1]) > 0.02 : true;
+      });
+      if (!squeezed){                                /* 还是纯基础形：当场跟着换 */
+        nipPts = nipBase();
+      }
+      nipDraw();
+    }
+  });
+  $("nipSens").dispatchEvent(new Event("input"));
+  $("nipRng").dispatchEvent(new Event("input"));
+
+  /* ★★ v797 · 复原笔：涂哪一块，那一块轮廓退回基础形（其余保留）。
+     需求是「加一个复原笔刷，涂抹哪一部分就复原」—— 不是整颗重置（那是「回基础形」）。 */
+  let nipHealOn = false, nipHealR = 24;
+  function nipHealAt(p){
+    if (!nipBasePts || nipBasePts.length !== nipPts.length) nipBasePts = nipBase();
+    const n = nipPts.length;
+    /* 形状空间是 3:1（W300×H100）：x 乘 3，圆笔刷在屏幕上才真是圆的（与 nipNearest 同款） */
+    const sig = Math.max(0.02, nipHealR / 240);
+    for (let k = 0; k < n; k++){
+      const b = nipBasePts[k];
+      const dx = (nipPts[k][0] - p[0]) * 3, dy = nipPts[k][1] - p[1];
+      const w = Math.exp(-(dx * dx + dy * dy) / (2 * sig * sig));
+      if (w < 0.015) continue;
+      nipPts[k][0] += (b[0] - nipPts[k][0]) * w * 0.6;
+      nipPts[k][1] += (b[1] - nipPts[k][1]) * w * 0.6;
+    }
+  }
+  function nipHealSeg(a, b){
+    const step = Math.max(0.01, nipHealR / 240 * 0.45);
+    const steps = Math.max(1, Math.min(60, Math.ceil(Math.hypot((b[0] - a[0]) * 3, b[1] - a[1]) / step)));
+    for (let i = 1; i <= steps; i++){
+      nipHealAt([a[0] + (b[0] - a[0]) * i / steps, a[1] + (b[1] - a[1]) * i / steps]);
+    }
+  }
+  $("nipHeal").addEventListener("click", () => {
+    nipHealOn = !nipHealOn;
+    $("nipHeal").classList.toggle("on", nipHealOn);
+    $("nipHealRow").hidden = !nipHealOn;
+    nipStage.classList.toggle("healing", nipHealOn);
+    if (!nipPts.length) nipPts = nipBase();
+    nipDraw();
+    toast(nipHealOn ? "复原笔打开：涂哪儿哪儿回基础形" : "复原笔关掉了");
+  });
+  $("nipHealR").addEventListener("input", (e) => {
+    nipHealR = +e.target.value;
+    $("nipHealRVal").textContent = String(nipHealR);
+    setRangeFill(e.target);
+  });
+  $("nipHealR").dispatchEvent(new Event("input"));
+
+  $("nipReset").addEventListener("click", () => {
+    nipPushUndo(); nipPts = nipBase(); nipDraw(); toast("回到基础圆角");
+  });
+  $("nipUndo").addEventListener("click", () => {
+    if (!nipHist.length){ toast("已经是最早那一步了"); return; }
+    nipPts = nipHist.pop(); nipDraw();
+  });
+
+  function nipPreset(kind){
+    nipPushUndo();
+    const base = nipBase();
+    const g = (x, c, sg) => Math.exp(-((x - c) * (x - c)) / (2 * sg * sg));
+    nipPts = base.map((p) => {
+      let x = p[0], y = p[1];
+      if (kind === "ear"){
+        /* 只在上边缘起作用，越往下衰减；两个尖各一个高斯 */
+        const up = Math.max(0, 1 - y / 0.5);
+        y -= 0.24 * up * (g(x, 0.27, 0.075) + g(x, 0.73, 0.075));
+      } else if (kind === "cloud"){
+        const a = Math.atan2(y - 0.5, (x - 0.5) * 3);
+        const k = 1 + 0.075 * Math.sin(6 * a);
+        x = 0.5 + (x - 0.5) * k;
+        y = 0.5 + (y - 0.5) * k;
+      } else if (kind === "leaf"){
+        y -= 0.18 * g(x, 0.5, 0.17);
+        y += 0.10 * g(x, 0.5, 0.22);
+      }
+      return [x, y];
+    });
+    nipDraw();
+  }
+  $("nipPresetEar").addEventListener("click", () => nipPreset("ear"));
+  $("nipPresetCloud").addEventListener("click", () => nipPreset("cloud"));
+  $("nipPresetLeaf").addEventListener("click", () => nipPreset("leaf"));
+
+  $("nipUse").addEventListener("click", () => {
+    if (!nipPts.length) nipPts = nipBase();
+    /* ★ v791 · 记下「设计基准高」＝ 切回气泡页后预览气泡的实测高。
+       ★ 不能在捏捏台里读：那个 tab 下气泡是 display:none，高度 = 0（实测踩过，refH 恒 0）。
+       所以先切页、渲染一次，下一帧量真实高再定基准并重渲染。 */
+    S.sq = { on: true, pts: nipPts.map(q => q.slice()), refH: 0 };
+    switchTab("tune");
+    render();
+    requestAnimationFrame(() => {
+      const h = bubble.getBoundingClientRect().height;
+      if (h > 20){ S.sq.refH = h; render(); }
+    });
+    toast("轮廓换好了");
+  });
+  $("sqGo").addEventListener("click", () => switchTab("niptai"));
+  $("sqOff").addEventListener("click", () => {
+    S.sq = { on: false, pts: null };
+    render();
+    toast("已换回圆角矩形");
+  });
+
+  /* ── 形状库（IndexedDB 第二个 store）── */
+  let shapeMem = [];
+  async function shapeAll(){
+    try{
+      const db = await idbOpen();
+      return await new Promise((res, rej) => {
+        const q = db.transaction("shapes", "readonly").objectStore("shapes").getAll();
+        q.onsuccess = () => res(q.result || []);
+        q.onerror = () => rej(q.error);
+      });
+    }catch(_){ return shapeMem.slice(); }
+  }
+  async function shapePut(it){
+    try{
+      const db = await idbOpen();
+      await new Promise((res, rej) => {
+        const r = db.transaction("shapes", "readwrite").objectStore("shapes").put(it);
+        r.onsuccess = () => res();
+        r.onerror = () => rej(r.error);
+      });
+    }catch(_){ shapeMem.push(it); }
+  }
+  async function shapeDel(id){
+    try{
+      const db = await idbOpen();
+      await new Promise((res, rej) => {
+        const r = db.transaction("shapes", "readwrite").objectStore("shapes").delete(id);
+        r.onsuccess = () => res();
+        r.onerror = () => rej(r.error);
+      });
+    }catch(_){ shapeMem = shapeMem.filter(x => x.id !== id); }
+  }
+
+  /* 形状缩略图：canvas 画。
+     不用 SVG —— 气泡形状靠 preserveAspectRatio:none 拉伸成横扁，一旦给 viewBox 加留边就会变形，
+     而耳朵（y<0）不加留边又必被裁；canvas 里换窗口最省事。 */
+  function shapeThumb(pts){
+    const W = 240, H = 104, c = document.createElement("canvas");
+    c.width = W; c.height = H;
+    const g = c.getContext("2d");
+    const x0 = W * 0.12, x1 = W * 0.88, y0 = H * 0.26, y1 = H * 0.92;
+    const bw = x1 - x0, bh = y1 - y0;
+    const path = new Path2D();
+    pts.forEach((p, i) => {
+      const x = x0 + p[0] * bw, y = y0 + p[1] * bh;
+      i ? path.lineTo(x, y) : path.moveTo(x, y);
+    });
+    path.closePath();
+    g.fillStyle = "rgba(255,219,232,.95)";
+    g.fill(path);
+    g.lineWidth = 1.2; g.strokeStyle = "#e0aaa2"; g.stroke(path);
+    return c.toDataURL("image/png");
+  }
+
+  async function renderNipGrid(){
+    const grid = $("nipGrid");
+    if (!grid) return;
+    const all = (await shapeAll()).sort((a, b) => b.ts - a.ts);
+    if (!all.length){
+      grid.innerHTML = '<div class="nip-empty">还没有存过形状<br>捏一个再点「存进形状库」</div>';
+      return;
+    }
+    grid.innerHTML = all.map(it =>
+      '<div class="nip-item" data-sid="' + it.id + '">' +
+      '<img src="' + shapeThumb(it.pts) + '" alt="">' +
+      '<button class="del" type="button" data-sdel="' + it.id + '">×</button></div>'
+    ).join("");
+  }
+
+  function nipEnter(){
+    if (!nipPts.length) nipPts = (S.sq.pts ? S.sq.pts.map(p => p.slice()) : nipBase());
+    nipBasePts = nipBase();
+    nipDraw();
+    nipApplyView();
+    renderNipGrid();
+  }
+
+  $("nipGrid").addEventListener("click", async (e) => {
+    const del = e.target.closest("[data-sdel]");
+    if (del){
+      await shapeDel(del.dataset.sdel);
+      renderNipGrid();
+      return;
+    }
+    const item = e.target.closest("[data-sid]");
+    if (!item) return;
+    const all = await shapeAll();
+    const it = all.find(x => x.id === item.dataset.sid);
+    if (!it) return;
+    nipPushUndo();
+    nipPts = it.pts.map(p => p.slice());
+    nipDraw();
+    S.sq = { on: true, pts: nipPts.map(p => p.slice()), refH: 0 };
+    render();
+    /* 同上：基准高必须在气泡页可见时量（形状库页里气泡是隐藏的） */
+    requestAnimationFrame(() => {
+      const h = bubble.getBoundingClientRect().height;
+      if (h > 20){ S.sq.refH = h; render(); }
+    });
+    toast("已套到气泡上，也能接着捏");
+  });
+
+  $("nipSave").addEventListener("click", async () => {
+    if (!nipPts.length) nipPts = nipBase();
+    await shapePut({
+      id: "s" + Date.now().toString(36), ts: Date.now(),
+      pts: nipPts.map(p => [Math.round(p[0] * 1000) / 1000, Math.round(p[1] * 1000) / 1000]),
+    });
+    renderNipGrid();
+    toast("已存进形状库");
+  });
+
+
+  /* ══════════════════════════════════════════════════════════
+     导出：一个 zip = 代码 + 参数 + 抠好的素材 + 能双击看的预览页
+     ══════════════════════════════════════════════════════════ */
+  const esc = (t) => String(t).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+  function crc32(u8){
+    let crc = 0xffffffff;
+    for (let i = 0; i < u8.length; i++){
+      crc ^= u8[i];
+      for (let k = 0; k < 8; k++) crc = (crc >>> 1) ^ (0xEDB88320 & -(crc & 1));
+    }
+    return (crc ^ 0xffffffff) >>> 0;
+  }
+
+  /* 只存不压（store）的最小 zip 写入器：手机/电脑双击都能直接解开 */
+  function makeZip(files){
+    const enc = new TextEncoder();
+    const d = new Date();
+    const dosTime = ((d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1)) & 0xffff;
+    const dosDate = (((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate()) & 0xffff;
+    const parts = [], central = [];
+    let offset = 0;
+    files.forEach((f) => {
+      const nameB = enc.encode(f.name), data = f.data;
+      const crc = crc32(data), size = data.length;
+      const lh = new Uint8Array(30 + nameB.length);
+      const lv = new DataView(lh.buffer);
+      lv.setUint32(0, 0x04034b50, true); lv.setUint16(4, 20, true); lv.setUint16(6, 0x0800, true);
+      lv.setUint16(8, 0, true); lv.setUint16(10, dosTime, true); lv.setUint16(12, dosDate, true);
+      lv.setUint32(14, crc, true); lv.setUint32(18, size, true); lv.setUint32(22, size, true);
+      lv.setUint16(26, nameB.length, true); lv.setUint16(28, 0, true);
+      lh.set(nameB, 30);
+      parts.push(lh, data);
+      const ch = new Uint8Array(46 + nameB.length);
+      const cv = new DataView(ch.buffer);
+      cv.setUint32(0, 0x02014b50, true); cv.setUint16(4, 20, true); cv.setUint16(6, 20, true);
+      cv.setUint16(8, 0x0800, true); cv.setUint16(10, 0, true);
+      cv.setUint16(12, dosTime, true); cv.setUint16(14, dosDate, true);
+      cv.setUint32(16, crc, true); cv.setUint32(20, size, true); cv.setUint32(24, size, true);
+      cv.setUint16(28, nameB.length, true); cv.setUint32(42, offset, true);
+      ch.set(nameB, 46);
+      central.push(ch);
+      offset += lh.length + size;
+    });
+    const cenSize = central.reduce((a, b) => a + b.length, 0);
+    const end = new Uint8Array(22);
+    const ev = new DataView(end.buffer);
+    ev.setUint32(0, 0x06054b50, true);
+    ev.setUint16(8, files.length, true); ev.setUint16(10, files.length, true);
+    ev.setUint32(12, cenSize, true); ev.setUint32(16, offset, true);
+    return new Blob(parts.concat(central, [end]), { type: "application/zip" });
+  }
+
+  function dataUrlBytes(url){
+    const i = url.indexOf(",");
+    if (i < 0) throw new Error("not-a-dataurl");
+    const head = url.slice(5, i);
+    const mime = head.split(";")[0] || "application/octet-stream";
+    if (/;base64/i.test(head)){
+      const bin = atob(url.slice(i + 1));
+      const u8 = new Uint8Array(bin.length);
+      for (let k = 0; k < bin.length; k++) u8[k] = bin.charCodeAt(k);
+      return { bytes: u8, mime };
+    }
+    /* ★★ v800 · 不是 base64 的 dataURL（形如 `data:image/svg+xml,%3Csvg…`）以前直接 atob
+       ⇒ 抛异常、被 catch 吞掉 ⇒ 素材根本没进 zip，可 bubble.json 里照样写着
+       `assets/asset-01.png` ⇒ 别人解压出来那张图不存在，整个气泡就坏一个角。
+       （「爪爪粉茸茸」的爪就是这种 URL 编码 SVG，所以那份导出一直是缺图的。）
+       现在按文本解码，扩展名跟着 mime 走。 */
+    return { bytes: new TextEncoder().encode(decodeURIComponent(url.slice(i + 1))), mime };
+  }
+
+  const TUNER_VER = "v803";
+  function extOfMime(mime){
+    if (/jpe?g/i.test(mime || "")) return "jpg";
+    if (/webp/i.test(mime || "")) return "webp";
+    if (/svg/i.test(mime || "")) return "svg";
+    if (/gif/i.test(mime || "")) return "gif";
+    return "png";
+  }
+
+  /* 把一张素材变成「能直接存成文件」的字节：
+     优先用 canvas 重画成 PNG（SVG、外链、带 alpha 的都统一成位图，别人拿去哪儿都能用）；
+     canvas 不行（比如跨域图被 taint）就退回原始 dataURL 的字节；两边都不行返回 null，
+     调用方就不写这一条、并在 json 里留原始地址 —— 宁可少一张，也不许留「有名字没文件」。 */
+  function assetBytesOf(src){
+    return new Promise((resolve) => {
+      const raw = () => { try{ return src ? dataUrlBytes(src) : null; }catch(_){ return null; } };
+      if (!src) return resolve(null);
+      const im = new Image();
+      im.onload = () => {
+        try{
+          const w = im.naturalWidth || im.width, h = im.naturalHeight || im.height;
+          const k = Math.min(1, 1024 / Math.max(1, w, h));
+          const c = document.createElement("canvas");
+          c.width = Math.max(1, Math.round(w * k));
+          c.height = Math.max(1, Math.round(h * k));
+          c.getContext("2d").drawImage(im, 0, 0, c.width, c.height);
+          resolve({ bytes: dataUrlBytes(c.toDataURL("image/png")).bytes, ext: "png" });
+        }catch(_){
+          const r = raw();
+          resolve(r ? { bytes: r.bytes, ext: extOfMime(r.mime) } : null);
+        }
+      };
+      im.onerror = () => { const r = raw(); resolve(r ? { bytes: r.bytes, ext: extOfMime(r.mime) } : null); };
+      im.src = src;
+    });
+  }
+
+  function downloadBlob(blob, name){
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = name; a.style.display = "none";
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 5000);
+  }
+
+  const sqAttrOf = sqAttrPct;
+
+  /* 预览页里的气泡（跟运行时同一套结构，样式全在 bubble.css 里） */
+  function buildBubbleMarkup(data){
+    const st = data.style;
+    const sq = !!(data.outline && data.outline.on && data.outline.pts);
+    const attr = sq ? sqAttrOf(data.outline.pts) : "";      /* 百分比：给 clip-path */
+    const attrNum = sq ? sqAttrNum(data.outline.pts) : "";   /* 0..100 数字：给 SVG */
+    const poly = sq ? "polygon(" + attr + ")" : "none";
+    const f = [];
+    if (st.eb > 0) f.push("blur(" + st.eb + "px)");
+    if (st.shA > 0) f.push("drop-shadow(" + st.shX + "px " + st.shY + "px " + (st.shB / 2) + "px " + rgba(st.shCol, st.shA) + ")");
+
+    let h = '<div class="bubble">';
+    h += '<div class="b-fill"' + (sq ? ' style="background:transparent;border:0;box-shadow:none;clip-path:' + poly + '"' : '') + '></div>';
+
+    if (sq){
+      h += '<svg class="b-svg" viewBox="0 0 100 100" preserveAspectRatio="none" style="display:block' + (f.length ? ";filter:" + f.join(" ") : "") + '">';
+      h += '<defs><clipPath id="bc"><polygon points="' + attrNum + '"/></clipPath></defs>';
+      h += '<polygon points="' + attrNum + '" style="fill:' + rgba(st.bg, st.bgA) + '"/>';
+      if (st.bw > 0) h += '<polygon points="' + attrNum + '" fill="none" vector-effect="non-scaling-stroke" style="stroke:' + rgba(st.lineCol, st.lineA) + ';stroke-width:' + st.bw + 'px"/>';
+      if (st.inA > 0) h += '<polygon points="' + attrNum + '" fill="none" clip-path="url(#bc)" vector-effect="non-scaling-stroke" style="stroke:' + rgba(st.inCol, st.inA) + ';stroke-width:' + Math.max(2.5, st.inB) + 'px;filter:blur(' + Math.max(1, st.inB * 0.6) + 'px)"/>';
+      h += '</svg>';
+    }
+
+    h += '<div class="b-clip"' + (sq ? ' style="clip-path:' + poly + '"' : '') + '></div>';
+
+    if ((data.shapes || []).length){
+      h += '<div class="b-deco">';
+      (data.shapes || []).forEach((sh, i) => {
+        const w = sh.w == null ? (sh.size == null ? 60 : sh.size) : sh.w;
+        const hh = sh.h == null ? (sh.size == null ? 60 : Math.round(sh.size / (sh.ratio || 1))) : sh.h;
+        const rad = sh.rad == null ? 8 : sh.rad;
+        let br = rad + "%", bgc = rgba(sh.color, sh.alpha), inner = "";
+        if (sh.kind === "circle" || sh.kind === "ellipse") br = "50%";
+        if (sh.kind === "triangle"){ br = "0"; bgc = "transparent"; inner = triInner(Object.assign({}, sh, { rad }), 240 * w / 100, 130 * hh / 100); }
+        h += '<div style="position:absolute;pointer-events:none;width:' + w + '%;height:' + hh + '%;left:' + sh.x + '%;top:' + sh.y + '%;' +
+             'transform:translate(-50%,-50%) rotate(' + sh.rot + 'deg);background:' + bgc + ';border-radius:' + br + ';' +
+             (sh.blur > 0 ? 'filter:blur(' + sh.blur + 'px);' : '') + 'z-index:' + (i + 1) + '">' + inner + '</div>';
+      });
+      h += '</div>';
+    }
+
+    const mul = [], flt = [];
+    (data.items || []).forEach((it, i) => {
+      /* ★★ v800 · 与调参器/真机同构：宽走 wpx 固定像素、位置走「距最近边的像素」、
+         滤镜带明暗/饱和/色调/模糊。以前这里只有 `width:size%` + `left/top:%` + blur
+         ⇒ 别人的气泡一变宽贴纸就放大、换行数一高就漂走，导出的参数等于白导。 */
+      const anchored = it.axpx != null && it.aypx != null;
+      const pos = anchored
+        ? ((it.abx === "r" ? "right:" : "left:") + it.axpx + "px;" + (it.aby === "b" ? "bottom:" : "top:") + it.aypx + "px;")
+        : ("left:" + it.x + "%;top:" + it.y + "%;");
+      const ws = it.wpx != null ? it.wpx + "px" : it.size + "%";
+      const tX = anchored && it.abx === "r" ? "50%" : "-50%";
+      const tY = anchored && it.aby === "b" ? "50%" : "-50%";
+      const fx = [];
+      if (it.bri) fx.push("brightness(" + (100 + it.bri) + "%)");
+      if (it.sat != null && it.sat !== 100) fx.push("saturate(" + it.sat + "%)");
+      if (it.hue) fx.push("hue-rotate(" + it.hue + "deg)");
+      if (it.blur > 0) fx.push("blur(" + it.blur + "px)");
+      const url = it.file || it.src || "";
+      const s = 'position:absolute;' + pos + 'width:' + ws + ';' +
+        'transform:translate(' + tX + ',' + tY + ') rotate(' + (it.rot || 0) + 'deg);opacity:' + (it.alpha == null ? 1 : it.alpha) + ';' +
+        'z-index:' + (10 + i) + ';' + (fx.length ? 'filter:' + fx.join(" ") + ';' : '') +
+        (it.blend ? 'mix-blend-mode:multiply;' : '');
+      const img = '<img src="' + url + '" alt="" style="max-width:none;user-select:none;' + s + '">';
+      (it.blend ? mul : flt).push(img);
+    });
+    if (mul.length) h += '<div class="b-mul"' + (sq ? ' style="clip-path:' + poly + '"' : '') + '>' + mul.join("") + '</div>';
+    h += '<div class="b-float"' + (st.imOver ? ' style="z-index:4"' : '') + '>' + flt.join("") + '</div>';
+    h += '<div class="b-text">' + esc(data.text) + '</div>';
+    h += '</div>';
+    return h;
+  }
+
+  function buildPreviewHtml(data, css, stamp){
+    const bg = data.style.stageBg || "#fbf6f8";
+    const when = stamp || String(data.exportAt).replace("T", " ").slice(0, 16);
+    /* ★ v800 · 预览气泡按导出时的设计宽（data.ref.w）铺，别写死 340px：
+       宽度一变，轮廓、素材的固定像素、内边距全都会跟着走样 */
+    const pw = Math.max(180, Math.min(440, (data.ref && data.ref.w) || 340));
+    return '<!DOCTYPE html>\n<html lang="zh">\n<head>\n<meta charset="utf-8">\n' +
+      '<meta name="viewport" content="width=device-width,initial-scale=1">\n' +
+      '<title>气泡预览 · ' + when + '</title>\n' +
+      '<style>\n' + css + '\n</style>\n' +
+      '<style>\n' +
+      '*{box-sizing:border-box;margin:0;padding:0}\n' +
+      'body{min-height:100vh;display:flex;align-items:center;justify-content:center;background:' + bg + ';' +
+      'font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;padding:28px}\n' +
+      '.wrap{width:min(92vw,' + pw + 'px)}\n' +
+      '.wrap .bubble{width:100%;min-height:' + Math.max(36, Math.round(pw * 0.16)) + 'px}\n' +
+      '.note{position:fixed;left:0;right:0;bottom:10px;text-align:center;font-size:11px;color:#9a8f95}\n' +
+      '</style>\n</head>\n<body>\n<div class="wrap">' + buildBubbleMarkup(data) + '</div>\n' +
+      '<div class="note">气泡调参器导出 · ' + when + '</div>\n</body>\n</html>';
+  }
+
+  function readmeTxt(stamp){
+    return [
+      "气泡调参器导出包 · " + stamp,
+      "",
+      "【包里有什么】",
+      "  bubble.css            样式代码（直接照抄，或当外链样式引进去）",
+      "  bubble.json           全部参数：颜色 / 圆角 / 边框 / 内外阴影 / 雾化 / 轮廓 / 形状 / 素材 / 镜面",
+      "  assets/               素材图，按 asset-01.png、asset-02.png 命名",
+      "  bubble-preview.html   双击就能看效果（样式读 bubble.css，图读 assets/）",
+      "  README.txt            本文件",
+      "",
+      "【怎么用（三步）】",
+      "  1) bubble.css 引进来；页面结构照 bubble-preview.html 里那一小块 <div class=\"bubble\">…</div> 抄",
+      "  2) 气泡的宽高由你自己的布局决定，里面的元素不用改（比例都标好了）",
+      "  3) 素材放 assets/ 里，路径按 json 的 items[i].file 写，别改名",
+      "",
+      "【素材怎么摆（要点）】",
+      "  · items[i].wpx   = 固定像素宽。气泡随文字变宽时，贴纸不会跟着放大（推荐用这个，别用 size%）",
+      "  · items[i].axpx/aypx + abx/aby = 距最近那条边的像素。换行数让气泡变高，贴纸也不会漂",
+      "       abx:'l' 用 left，'r' 用 right；aby:'t' 用 top，'b' 用 bottom",
+      "       ★ 用 right/bottom 定位时，transform 里的 translate 要反过来（右锚写 +50%，不是 -50%）",
+      "  · items[i].bri/sat/hue = 明暗(-100~100) / 饱和(0~200%) / 色调(±180deg)",
+      "       对应 filter: brightness((100+bri)%) saturate(sat%) hue-rotate(hue deg)",
+      "  · items[i].blend = true 的素材要单独一层并 overflow:hidden（bubble.css 里的 .b-mul）",
+      "  · refW/refH = 导出时的设计基准（像素）。wpx/axpx 就是按这个宽高算出来的",
+      "",
+      "【自定义轮廓（outline）】",
+      "  outline.on = true 时，clip 是 polygon(百分比)；底/边/内阴影画在一张 SVG 上（.b-svg）。",
+      "  百分比是铺满整个气泡框的 ⇒ 气泡换行变高时轮廓会被纵向拉伸（耳朵变泪滴、尾巴变长弧）。",
+      "  要固定住，用 outline.refH 做「上下两段按像素钉住、只拉中间」：",
+      "",
+      "    function remapY(y, refH, bubbleH){          // y 是 0~100 的百分比",
+      "      const f = Math.min(0.46, 0.30 * (refH || 0) / Math.max(1, bubbleH)) || 0.3;",
+      "      if (y <= 30) return f * (y / 30) * 100;",
+      "      if (y >= 70) return (1 - f) * 100 + f * 100 * ((y - 70) / 30);",
+      "      return f * 100 + (1 - 2 * f) * 100 * ((y - 30) / 40);",
+      "    }",
+      "    // 当前高 == refH 时是恒等变换，旧气泡一点都不动",
+      "",
+      "【注意】",
+      "  1) clip-path 会把 box-shadow 一起裁掉 ⇒ 用了自定义轮廓，外阴影要换 filter: drop-shadow（css 已带）",
+      "  2) 素材已统一转成 PNG（原图超过 1024px 会等比缩到 1024 以内）",
+      "  3) 万一某张素材打不进包（跨域图之类），json 里 file 会是空、src 里是原始地址",
+      "  4) 镜面 mirror:true 是「层翻转」：给 .b-svg/.b-clip/.b-deco/.b-float/.b-mul 加 transform:scaleX(-1)，",
+      "     文字层不要翻，否则字是反的；.b-fill（壳）也**不要**翻 —— 它带 blur/box-shadow，",
+      "     加了 transform 会被提升合成层重新采样，边缘多 1~2px 毛边。只有 outline.on 时才翻壳。",
+      "     json 里的素材/形状坐标一律是「未镜像」原值；若不能整层翻，换算：x'=100-x、abx 的 l/r 互换、rot 取反。",
+    ].join("\n");
+  }
+
+  const APP_ID = "bubble-tuner";
+
+  async function exportBundle(){
+    const d = new Date(), p2 = (n) => String(n).padStart(2, "0");
+    const stamp = d.getFullYear() + p2(d.getMonth() + 1) + p2(d.getDate()) + "-" + p2(d.getHours()) + p2(d.getMinutes());
+    const root = "bubble-" + stamp + "/";
+    const files = [];
+
+    /* 设计基准：所有「固定像素」都按这份预览气泡的实测宽高换算 */
+    const br0 = bubble.getBoundingClientRect();
+    const bw0 = br0.width || 320, bh0 = br0.height || 60;
+
+    /* ① 素材先全部落地成真实字节（优先 PNG）。失败的不写文件、也不留死引用。 */
+    const staged = [];
+    for (const it of items) staged.push(await assetBytesOf(it.src));
+
+    /* ② 参数：一条不落（固定像素 / 贴角锚定 / 调色 / 叠底 / 上下层 / 设计基准） */
+    const jsonItems = items.map((it, i) => {
+      const a = staged[i];
+      const rec = {
+        file: a ? "assets/asset-" + p2(i + 1) + "." + a.ext : "",
+        /* 百分比（相对气泡宽高）—— 老字段，留着兼容；新代码建议用下面两组 */
+        x: it.x, y: it.y, size: it.size,
+        /* 固定像素宽 + 设计基准：气泡随字数变宽时贴纸不跟着放大 */
+        wpx: it.wpx == null ? Math.round(it.size / 100 * bw0 * 10) / 10 : it.wpx,
+        refW: Math.round(bw0), refH: Math.round(bh0),
+        /* 贴角锚定：距最近那条边的像素（换行数变高，贴纸不漂） */
+        abx: it.abx || "l", aby: it.aby || "t",
+        axpx: it.axpx == null ? Math.round(it.x / 100 * bw0 * 10) / 10 : it.axpx,
+        aypx: it.aypx == null ? Math.round(it.y / 100 * bh0 * 10) / 10 : it.aypx,
+        /* 观感 */
+        rot: it.rot, alpha: it.alpha, blur: it.blur, blend: !!it.blend, over: !!it.over,
+        bri: it.bri || 0, sat: (it.sat == null ? 100 : it.sat), hue: it.hue || 0,
+      };
+      if (!a) rec.src = it.src;          /* 没打进包：留原地址，别留一个指向空气的 file */
+      return rec;
+    });
+
+    staged.forEach((a, i) => {
+      if (a) files.push({ name: root + jsonItems[i].file, data: a.bytes });
+    });
+
+    clearTimeout(cssTimer); writeCss();
+
+    /* style：剔掉 sq（轮廓在 outline 里，96 个点不重复存两遍）与 sp*（单形状时代的废弃字段） */
+    const styleOut = {};
+    Object.keys(S).forEach((k) => {
+      if (k === "sq") return;
+      if (/^sp[A-Z]/.test(k)) return;
+      styleOut[k] = S[k];
+    });
+
+    const csBox = getComputedStyle(bubble);
+    const data = {
+      app: APP_ID, version: TUNER_VER, exportAt: new Date().toISOString(),
+      ref: { w: Math.round(bw0), h: Math.round(bh0) },
+      /* ★ v803 · 镜面提到顶层（style.mirror 是给工具自己回读用的）。
+         实现方式是「层翻转」不是「改坐标」：素材/形状的 x/y/axpx/aypx/abx/aby 全是
+         「未镜像」原值，渲染时给 .b-svg/.b-clip/.b-deco/.b-float/.b-mul 加 scaleX(-1)。
+         不能整层翻时换算：x'=100-x、abx 的 l/r 互换、rot'=-rot。 */
+      mirror: S.mirror ? 1 : 0,
+      mirrorMode: "layer-transform",
+      /* ★★ v802 · 盒模型：内边距 + 三档最小高度 + 字号行高。缺了这些，别人照着复刻出来会扁一截 */
+      box: {
+        pad: csBox.padding || "13px 17px",
+        minH: [52, 76, 100],
+        fs: parseFloat(csBox.fontSize) || 13.5,
+        lh: parseFloat(csBox.lineHeight) || 21.6,
+      },
+      style: styleOut,
+      shapes: shapes.map((sh) => {
+        const o = Object.assign({}, sh); delete o.id; return o;
+      }),
+      outline: (S.sq && S.sq.on && S.sq.pts)
+        ? { on: true, pts: S.sq.pts.map((p) => [Math.round(p[0] * 1e4) / 1e4, Math.round(p[1] * 1e4) / 1e4]), refH: S.sq.refH || 0 }
+        : { on: false, pts: null },
+      items: jsonItems,
+      text: btext.dataset.full || btext.textContent,
+    };
+    const css = $("cssOut").textContent;
+
+    files.push({ name: root + "bubble.json", data: new TextEncoder().encode(JSON.stringify(data, null, 2)) });
+    files.push({ name: root + "bubble.css", data: new TextEncoder().encode(css) });
+    files.push({ name: root + "bubble-preview.html", data: new TextEncoder().encode(buildPreviewHtml(data, css, stamp)) });
+    files.push({ name: root + "README.txt", data: new TextEncoder().encode(readmeTxt(stamp)) });
+
+    /* ③ ★★ 出门前自检：json/css/preview 引用的每个素材名，包里必须真有这个文件。
+       这是「别人导出去用不了」的拦门狗 —— 宁可当场报出来，也不许静默出一个坏包。 */
+    const names = new Set(files.map((f) => f.name));
+    const lost = jsonItems.filter((r) => !r.file || !names.has(root + r.file));
+    if (lost.length){
+      console.warn("export: missing assets", lost);
+    }
+
+    downloadBlob(makeZip(files), "bubble-" + stamp + ".zip");
+    const okN = staged.filter(Boolean).length;
+    if (lost.length) toast("已导出（" + okN + " 张素材）；" + lost.length + " 张打不进包，json 里留了原地址");
+    else toast("已导出 zip：参数一次全带上 · 素材 " + okN + " 张");
+  }
+
+  $("exportZip").addEventListener("click", () => {
+    exportBundle().catch((err) => { console.error(err); toast("导出失败：" + (err && err.message || err)); });
+  });
+
+
+  /* ══════════════════════════════════════════════════════════
+     v757 · 爪爪入库 / 气泡库 / 使用（写进真实聊天）/ 保存
+     ══════════════════════════════════════════════════════════ */
+
+  /* ── 气泡库 ── */
+  let bubMem = [];
+  async function bubAll(){
+    try{
+      const db = await idbOpen();
+      return await new Promise((res, rej) => {
+        const q = db.transaction("bubbles", "readonly").objectStore("bubbles").getAll();
+        q.onsuccess = () => res(q.result || []);
+        q.onerror = () => rej(q.error);
+      });
+    }catch(_){ return bubMem.slice(); }
+  }
+  async function bubPut(it){
+    try{
+      const db = await idbOpen();
+      await new Promise((res, rej) => {
+        const r = db.transaction("bubbles", "readwrite").objectStore("bubbles").put(it);
+        r.onsuccess = () => res(); r.onerror = () => rej(r.error);
+      });
+    }catch(_){ bubMem.push(it); }
+  }
+  async function bubDel(id){
+    try{
+      const db = await idbOpen();
+      await new Promise((res, rej) => {
+        const r = db.transaction("bubbles", "readwrite").objectStore("bubbles").delete(id);
+        r.onsuccess = () => res(); r.onerror = () => rej(r.error);
+      });
+    }catch(_){ bubMem = bubMem.filter(x => x.id !== id); }
+  }
+
+  const clone = (o) => JSON.parse(JSON.stringify(o));
+  function currentSnap(){
+    return {
+      S: clone(S),
+      shapes: clone(shapes),
+      items: clone(items),
+      outline: (S.sq && S.sq.on && S.sq.pts) ? { on: true, pts: clone(S.sq.pts), refH: S.sq.refH || 0 } : { on: false, pts: null },
+      text: btext.dataset.full || btext.textContent,
+    };
+  }
+  function syncAllControls(){
+    const list = [["bgA","bgA",100],["allA","allA",100],["r","r"],["bd","backBlur"],["eb","eb"],["bw","bw"],
+                  ["lineA","lineA",100],["inA","inA",100],["inX","inX"],["inY","inY"],["inB","inB"],["inS","inS"],
+                  ["shA","shA",100],["shX","shX"],["shY","shY"],["shB","shB"],["shS","shS"],["fgA","fgA",100]];
+    list.forEach(([id, key, div]) => {
+      const el = $(id);
+      if (el) el.value = Math.round((div ? S[key] * div : S[key]) * 100) / 100;
+    });
+    paintSwatches();
+    const hiOn = $("hiOn"), hiOff = $("hiOff");
+    if (hiOn && hiOff){ hiOn.classList.toggle("on", !!S.hi); hiOff.classList.toggle("on", !S.hi); }
+    const oU = $("imUnder"), oO = $("imOver");
+    if (oU && oO){ oU.classList.toggle("on", !S.imOver); oO.classList.toggle("on", !!S.imOver); }
+    const dm = normDots();
+    $("dotsVal").textContent = dm === "grid" ? "格子" : dm === "dot" ? "斑点" : "关";
+    [...$("dotsChips").children].forEach(b => b.classList.toggle("on", b.dataset.dots === dm));
+    stageInner.dataset.dots = dm;
+    refreshRangeFill();
+  }
+
+  function restoreSnap(snap){
+    Object.assign(S, clone(snap.S));
+    if (!S.sq) S.sq = { on:false, pts:null };
+    shapes.length = 0;
+    (snap.shapes || []).forEach((sh) => shapes.push(Object.assign(clone(sh), { id: "sh" + (++shapeSeq) })));
+    items.length = 0;
+    /* ★ v780 · 素材必须补 id：syncItemDom 按 data-id 复用 DOM，快照里的素材没带 id
+       ⇒ 两张素材都是 data-id="undefined"，第二张直接复用第一个 <img> —— 只剩一张、
+       位置还被改掉（载入爪爪快照时猫不见了就是它）。 */
+    (snap.items || []).forEach((it) => items.push(Object.assign(clone(it), { id: "im" + (++seq) })));
+    if (snap.outline && snap.outline.on && snap.outline.pts){
+      S.sq = { on: true, pts: clone(snap.outline.pts), refH: snap.outline.refH || 0 };
+    } else {
+      S.sq = { on: false, pts: null };
+    }
+    if (snap.text){ btext.textContent = snap.text; btext.dataset.full = snap.text; }
+    activeShapeId = shapes.length ? shapes[0].id : null;
+    activeId = items.length ? items[0].id : null;
+    sqCache = null;
+    syncAllControls();
+    renderImgList(); renderShapes(); renderShapeList(); syncShapeControls(); syncItemControls(activeItem());
+    render();
+    requestAnimationFrame(() => fitPreviewLines(+bubble.dataset.lines || 1));
+  }
+
+  /* 缩略图：不截屏 DOM，直接按参数画一张（圆角矩形 / 自定义轮廓都画得出来） */
+  const _thumbImgCache = new Map();
+  function loadImgSrc(src){
+    if (_thumbImgCache.has(src)) return _thumbImgCache.get(src);
+    const p = new Promise((res) => {
+      const im = new Image();
+      im.onload = () => res(im);
+      im.onerror = () => res(null);
+      im.src = src;
+    });
+    _thumbImgCache.set(src, p);
+    return p;
+  }
+
+  /* ══════════ 气泡库缩略图（约定：要"我的原样式缩小"，不是我画的示意图）══════════
+     做法＝把真实 .bubble 克隆一份，把每个元素的 computed 样式逐条内联（布局/flex 自然重算，
+     宽高都已是解析后的像素），包进 <svg><foreignObject> 当图片画到 canvas —— 也就是"截图"。
+     不走 html2canvas 之类外链，零依赖。任何一步失败就退回手绘版 bubThumbDraw（保底不空白）。 */
+  const _SKIPCS = new Set([
+    "transition", "transition-property", "transition-duration", "transition-delay", "transition-timing-function",
+    "animation", "animation-name", "animation-duration", "animation-delay", "animation-timing-function",
+    "animation-iteration-count", "animation-direction", "animation-fill-mode", "animation-play-state",
+    "will-change", "cursor", "pointer-events", "user-select", "-webkit-user-select", "-webkit-user-drag",
+    "-webkit-tap-highlight-color", "caret-color", "touch-action", "resize", "content",
+    "outline", "outline-color", "outline-style", "outline-width", "outline-offset",
+    /* 这两个在 foreignObject 里渲染不可靠（会糊成黑块），缩略图不需要玻璃 */
+    "backdrop-filter", "-webkit-backdrop-filter",
+  ]);
+  const _SVG_CS = ["fill", "fill-opacity", "stroke", "stroke-width", "stroke-opacity",
+                   "opacity", "display", "filter", "clip-path", "stop-color"];
+  /* ★★ v797 · SVG 元素不能只拷填充属性：`.b-svg` 的定位与尺寸全靠 CSS
+     （`position:absolute; inset:0; width:100%; height:100%`）。
+     只拷 fill/stroke ⇒ 克隆出来的 svg 变成「文档流里的裸 svg」（无定位、无尺寸），
+     形状整层画歪/看不见 —— 气泡库预览就是「没有气泡形状，只剩文字」（图三）。 */
+  const _SVG_LAYOUT = ["position", "inset", "left", "top", "right", "bottom",
+                       "width", "height", "transform", "transform-origin", "z-index",
+                       "overflow", "overflow-x", "overflow-y", "display", "opacity"];
+
+  function inlineComputed(src, dst){
+    const cs = getComputedStyle(src);
+    if (src.namespaceURI === "http://www.w3.org/2000/svg"){
+      _SVG_LAYOUT.concat(_SVG_CS).forEach((p) => {
+        const v = cs.getPropertyValue(p);
+        if (v) dst.style.setProperty(p, v);
+      });
+    } else {
+      for (let i = 0; i < cs.length; i++){
+        const p = cs[i];
+        if (p.charCodeAt(0) === 45 && p.charCodeAt(1) === 45) continue;  /* --xx 自定义属性 */
+        if (_SKIPCS.has(p)) continue;
+        const v = cs.getPropertyValue(p);
+        if (v) dst.style.setProperty(p, v);
+      }
+    }
+    const sk = src.children, dk = dst.children;
+    for (let i = 0; i < sk.length; i++) inlineComputed(sk[i], dk[i]);
+  }
+
+  /* 把当前预览气泡拍成 PNG dataURL（2× 倍率，卡片够清） */
+  async function bubbleShot(){
+    const el = $("bubble");
+    const r = el.getBoundingClientRect();
+    if (!r.width || !r.height) return "";
+    const PAD = 24, K = 2;
+    const W = Math.round(r.width + PAD * 2), H = Math.round(r.height + PAD * 2);
+    const clone = el.cloneNode(true);
+    inlineComputed(el, clone);
+    clone.querySelectorAll(".active").forEach((x) => x.classList.remove("active"));
+    const host = document.createElement("div");
+    host.setAttribute("xmlns", "http://www.w3.org/1999/xhtml");
+    host.style.cssText = "width:" + W + "px;height:" + H + "px;display:flex;align-items:center;" +
+                         "justify-content:center;background:#fbf6f8;";
+    host.appendChild(clone);
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + W + '" height="' + H + '">' +
+                '<foreignObject x="0" y="0" width="100%" height="100%">' +
+                new XMLSerializer().serializeToString(host) +
+                '</foreignObject></svg>';
+    const src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+    const im = await new Promise((res, rej) => {
+      const i = new Image();
+      i.onload = () => res(i);
+      i.onerror = () => rej(new Error("svg-img-fail"));
+      i.src = src;
+    });
+    const c = document.createElement("canvas");
+    c.width = W * K; c.height = H * K;
+    const g = c.getContext("2d");
+    g.fillStyle = "#fbf6f8"; g.fillRect(0, 0, c.width, c.height);
+    g.drawImage(im, 0, 0, c.width, c.height);
+    return c.toDataURL("image/png");
+  }
+
+  /* ★ v797 · 缩略图版本：v797 起 SVG 层会连布局一起内联（以前形状整层画不出来）。
+     旧卡片的 thumb 是旧算法画的 ⇒ 卡片上给个 ↻ 一键重画，而不是重存一遍气泡。 */
+  const THUMB_V = 2;
+
+  async function bubThumb(snap){
+    try{
+      const shot = await bubbleShot();
+      if (shot && shot.length > 1000) return shot;
+    }catch(_){ /* 截图这条路不通就退手绘，别让"保存"整个失败 */ }
+    return bubThumbDraw(snap);
+  }
+
+  /* 手绘版（保底）：只有截图失败才会走到这儿 */
+  async function bubThumbDraw(snap){
+    const W = 320, H = 118, c = document.createElement("canvas");
+    c.width = W; c.height = H;
+    const g = c.getContext("2d");
+    g.fillStyle = "#fbf6f8"; g.fillRect(0, 0, W, H);
+    const px = 30, py = 26, bw = W - px * 2, bh = H - py * 2;
+    const st = snap.S || {};
+    const path = new Path2D();
+    if (snap.outline && snap.outline.on && snap.outline.pts){
+      snap.outline.pts.forEach((pt, i) => {
+        const x = px + pt[0] * bw, y = py + pt[1] * bh;
+        i ? path.lineTo(x, y) : path.moveTo(x, y);
+      });
+      path.closePath();
+    } else {
+      const r = Math.max(0, Math.min(bh / 2, (st.r || 0) * (bw / 280)));
+      const x0 = px, y0 = py, x1 = px + bw, y1 = py + bh;
+      path.moveTo(x0 + r, y0);
+      path.lineTo(x1 - r, y0); path.quadraticCurveTo(x1, y0, x1, y0 + r);
+      path.lineTo(x1, y1 - r); path.quadraticCurveTo(x1, y1, x1 - r, y1);
+      path.lineTo(x0 + r, y1); path.quadraticCurveTo(x0, y1, x0, y1 - r);
+      path.lineTo(x0, y0 + r); path.quadraticCurveTo(x0, y0, x0 + r, y0);
+      path.closePath();
+    }
+    g.save();
+    g.shadowColor = rgba(st.shCol || "#ff8fb1", Math.min(1, (st.shA == null ? .3 : st.shA) + .2));
+    g.shadowBlur = 9; g.shadowOffsetY = 3;
+    g.fillStyle = rgba(st.bg || "#ffdbe8", st.bgA == null ? .86 : st.bgA);
+    g.fill(path);
+    g.restore();
+    if ((st.bw || 0) > 0){
+      g.strokeStyle = rgba(st.lineCol || "#ffffff", st.lineA == null ? .2 : st.lineA);
+      g.lineWidth = Math.max(1, st.bw || 1);
+      g.stroke(path);
+    }
+
+    /* 形状色块 —— 缩略图要能看出「这个气泡长什么样」，不能只有个圆角框 */
+    (snap.shapes || []).forEach((sh) => {
+      const cx = px + (sh.x == null ? 50 : sh.x) / 100 * bw;
+      const cy = py + (sh.y == null ? 50 : sh.y) / 100 * bh;
+      const sw2 = Math.max(2, (sh.w == null ? 60 : sh.w) / 100 * bw);
+      const sh2 = Math.max(2, (sh.h == null ? 60 : sh.h) / 100 * bh);
+      g.save();
+      g.globalAlpha = sh.alpha == null ? .45 : sh.alpha;
+      g.fillStyle = sh.color || "#f7b8c8";
+      g.translate(cx, cy);
+      g.rotate((sh.rot || 0) * Math.PI / 180);
+      g.beginPath();
+      if (sh.kind === "circle" || sh.kind === "ellipse"){
+        g.ellipse(0, 0, sw2 / 2, sh2 / 2, 0, 0, Math.PI * 2);
+      } else if (sh.kind === "triangle"){
+        g.moveTo(0, -sh2 / 2); g.lineTo(sw2 / 2, sh2 / 2); g.lineTo(-sw2 / 2, sh2 / 2);
+        g.closePath();
+      } else {
+        const rad = Math.min(sw2, sh2) / 2 * Math.min(50, sh.rad == null ? 8 : sh.rad) / 100;
+        if (g.roundRect) g.roundRect(-sw2 / 2, -sh2 / 2, sw2, sh2, rad);
+        else g.rect(-sw2 / 2, -sh2 / 2, sw2, sh2);
+      }
+      g.fill();
+      g.restore();
+    });
+
+    /* 素材（正片叠底那张跳过混合，缩略图里按普通图叠上去，能认出来就行） */
+    for (const it of (snap.items || [])){
+      if (!it || !it.src) continue;
+      const im = await loadImgSrc(it.src);
+      if (!im) continue;
+      const cx = px + (it.x == null ? 50 : it.x) / 100 * bw;
+      const cy = py + (it.y == null ? 50 : it.y) / 100 * bh;
+      const w2 = Math.max(2, (it.size == null ? 22 : it.size) / 100 * bw);
+      const h2 = w2 * (im.height / im.width || 1);
+      g.save();
+      g.globalAlpha = it.alpha == null ? 1 : it.alpha;
+      g.translate(cx, cy);
+      g.rotate((it.rot || 0) * Math.PI / 180);
+      if (it.blur > 0) g.filter = "blur(" + Math.min(3, it.blur) + "px)";
+      g.drawImage(im, -w2 / 2, -h2 / 2, w2, h2);
+      g.restore();
+    }
+
+    /* 文字条（示意，放最后，别被形状盖住） */
+    g.fillStyle = "rgba(53,65,58,.5)";
+    g.fillRect(px + 16, py + bh * 0.40, bw * 0.52, 3);
+    g.fillRect(px + 16, py + bh * 0.40 + 9, bw * 0.34, 3);
+    return c.toDataURL("image/png");
+  }
+
+  async function renderBubGrid(){
+    const grid = $("bubGrid");
+    if (!grid) return;
+    const all = (await bubAll()).sort((a, b) => b.ts - a.ts);
+    $("bubCount").textContent = all.length + " 个";
+    if (!all.length){
+      grid.innerHTML = '<div class="bub-empty">还没有存过气泡<br>调好点「保存」</div>';
+      return;
+    }
+    grid.innerHTML = all.map(it => {
+      const stale = it.thumbV !== THUMB_V;
+      return '<div class="bub-item" data-bid="' + it.id + '">' +
+      '<img src="' + it.thumb + '" alt="">' +
+      (stale ? '<button class="bref" type="button" data-bthumb="' + it.id + '" title="这张预览是旧样式画的，点我重画">↻</button>' : '') +
+      '<button class="bdel" type="button" data-bdel="' + it.id + '" title="删除">×</button>' +
+      '<div class="ops">' +
+      '<button type="button" data-bexp="' + it.id + '">导出</button>' +
+      '<button type="button" data-buse="' + it.id + '">载入</button>' +
+      '</div></div>';
+    }).join("");
+  }
+
+  /* 重画某一张的预览：临时把快照铺到预览上拍一张，拍完把原来在调的那套还原 */
+  async function bubRefreshThumb(id){
+    const all = await bubAll();
+    const it = all.find(x => x.id === id);
+    if (!it) return;
+    toast("重画这张预览…");
+    const keep = currentSnap();
+    try{
+      restoreSnap(it.snap);
+      render();
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      it.thumb = await bubThumb(it.snap);
+      it.thumbV = THUMB_V;
+      await bubPut(it);
+    }catch(_){}
+    restoreSnap(keep);
+    render();
+    renderBubGrid();
+  }
+
+  $("bubGrid").addEventListener("click", async (e) => {
+    const all = await bubAll();
+    const found = (id) => all.find(x => x.id === id);
+    const bref = e.target.closest("[data-bthumb]");
+    if (bref){
+      await bubRefreshThumb(bref.dataset.bthumb);
+      return;
+    }
+    const bdel = e.target.closest("[data-bdel]");
+    if (bdel){
+      await bubDel(bdel.dataset.bdel);
+      renderBubGrid();
+      toast("删掉了");
+      return;
+    }
+    const bexp = e.target.closest("[data-bexp]");
+    if (bexp){
+      const it = found(bexp.dataset.bexp);
+      if (!it) return;
+      restoreSnap(it.snap);
+      toast("正在导出这套…");
+      exportBundle().catch(() => toast("导出失败"));
+      return;
+    }
+    const buse = e.target.closest("[data-buse]");
+    if (buse){
+      const it = found(buse.dataset.buse);
+      if (!it) return;
+      restoreSnap(it.snap);
+      toast("已载入，可以接着调");
+      return;
+    }
+    const card = e.target.closest("[data-bid]");
+    if (card){
+      const it = found(card.dataset.bid);
+      if (!it) return;
+      restoreSnap(it.snap);
+      toast("已载入，可以接着调");
+    }
+  });
+
+  $("saveBubble").addEventListener("click", async () => {
+    const snap = currentSnap();
+    await bubPut({ id: "b" + Date.now().toString(36), ts: Date.now(), thumb: await bubThumb(snap), thumbV: THUMB_V, snap });
+    renderBubGrid();
+    toast("已存进气泡库");
+  });
+
+  /* 浅水印：按视口铺一层 Lydia，窗口变了重铺 */
+  (function buildWatermark(){
+    const wm = $("qmWm");
+    if (!wm) return;
+    const lay = () => {
+      const cols = Math.ceil(window.innerWidth / 186) + 2;
+      const rows = Math.ceil(window.innerHeight / 148) + 2;
+      wm.innerHTML = new Array(cols * rows).fill('<span>Lydia</span>').join("");
+    };
+    lay();
+    let t = 0;
+    window.addEventListener("resize", () => { clearTimeout(t); t = setTimeout(lay, 200); });
+  })();
+
+  /* 初始化：刷气泡库 */
+  if (!$("pageLib").hidden) renderLib();
+  renderBubGrid();
+
+  /* 一开始没有图：先把 canvas 藏起来（它默认会显示一块 300×150 的空白） */
+  cv.hidden = true;
+  edSetTool("crop");
+  switchTab("tune");
+
+  render();
+  renderImgList();
+  renderShapes();
+  renderShapeList();
+  syncShapeControls();
+})();
+</script>
+</body>
+</html>
