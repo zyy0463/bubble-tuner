@@ -253,14 +253,32 @@
   .pickr{
     position:fixed; z-index:200; left:50%; transform:translateX(-50%);
     width:min(300px, calc(100vw - 32px));
-    /* 落在预览区下面 —— 改色时气泡要看得见，别盖住它 */
+    /* ★★ v806 · 落在预览区下面（改色时气泡要看得见，不许盖住它）。
+       top / max-height 由 JS 的 placePicker() 按「预览底边 → 底栏顶边」实际量出来，
+       不再用写死的 --stage-h；下面这两个只是兜底。 */
     top:calc(var(--safe-top) + var(--stage-h) + 8px);
-    max-height:calc(100vh - var(--stage-h) - 20px); overflow-y:auto;
+    max-height:calc(100vh - var(--stage-h) - 92px);
     padding:12px 14px 11px; border-radius:18px;
     background:rgba(255,255,255,.985);
     box-shadow:0 18px 50px rgba(90,60,72,.22), 0 0 0 1px rgba(255,255,255,.9);
     display:flex; flex-direction:column; gap:8px;
+    overflow:hidden;              /* 滚动交给里面的 .pickr-body，常用色那排钉住不滚 */
   }
+  /* ★★ v806 · 中间这段（色轮 + 明暗/饱和度 + 十六进制）能滚；下面「常用色 + 黑白」是钉住的脚。
+     以前整块 popover 一个 overflow-y:auto，屏幕一矮就把常用色和黑白滚到看不见的地方 ——
+     她说「看不到颜色」就是这来的。 */
+  .pickr-body{
+    display:flex; flex-direction:column; gap:8px;
+    flex:1 1 auto; min-height:0;
+    overflow-y:auto; overscroll-behavior:contain;
+    -webkit-overflow-scrolling:touch;
+  }
+  /* ★ v806 · 上半段的孩子不许被 flex 压扁（屏幕很矮时要让它们溢出后滚动，
+     而不是把两条滑条压成 0 高） */
+  .pickr-body > *{ flex:0 0 auto; }
+  .pickr-foot{ flex:0 0 auto; display:flex; flex-direction:column; gap:6px;
+    padding-top:7px; border-top:1px solid #f4ebee; }
+  .pickr-foot .pk-cap{ font-size:10.5px; color:#b3a6ab; letter-spacing:.02em; }
   .pickr[hidden]{ display:none !important; }
   .pickr-head{ display:flex; align-items:center; justify-content:space-between; }
   .pickr-title{ font-size:12.5px; font-weight:600; color:#5d565a; }
@@ -268,8 +286,9 @@
     border:none; background:rgba(240,233,236,.9); width:24px; height:24px; border-radius:50%;
     font-size:14px; line-height:24px; color:#8b7f84; cursor:pointer; padding:0;
   }
-  .pickr-wheel{ position:relative; width:210px; height:210px; margin:2px auto 0; }
-  .pickr-wheel canvas{ width:210px; height:210px; border-radius:50%; display:block; cursor:crosshair; touch-action:none; }
+  /* ★ v806 · 屏幕矮的时候色轮自己收一档（--pk-wheel 由 placePicker() 算），不把常用色顶出去 */
+  .pickr-wheel{ position:relative; width:var(--pk-wheel, 210px); height:var(--pk-wheel, 210px); margin:2px auto 0; flex:0 0 auto; }
+  .pickr-wheel canvas{ width:100%; height:100%; border-radius:50%; display:block; cursor:crosshair; touch-action:none; }
   .pickr-dot{
     position:absolute; width:14px; height:14px; border-radius:50%; pointer-events:none;
     border:2px solid #fff; box-shadow:0 0 0 1px rgba(60,50,55,.35), 0 2px 5px rgba(0,0,0,.18);
@@ -1042,20 +1061,26 @@
 
 <div class="pickr" id="pickr" hidden>
   <div class="pickr-head"><span class="pickr-title">选颜色</span><button class="pickr-x" id="pickrClose" type="button">×</button></div>
-  <div class="pickr-wheel" id="pickrWheelWrap">
-    <canvas id="pickrWheel" width="210" height="210"></canvas>
-    <span class="pickr-dot" id="pickrDot"></span>
+  <div class="pickr-body" id="pickrBody">
+    <div class="pickr-wheel" id="pickrWheelWrap">
+      <canvas id="pickrWheel" width="210" height="210"></canvas>
+      <span class="pickr-dot" id="pickrDot"></span>
+    </div>
+    <div class="row">
+      <div class="lab"><b>明暗</b><span class="val" id="pickrVVal">100%</span></div>
+      <input type="range" id="pickrV" min="0" max="100" value="100">
+    </div>
+    <div class="row">
+      <div class="lab"><b>饱和度</b><span class="val" id="pickrSVal">100%</span></div>
+      <input type="range" id="pickrS" min="0" max="100" value="100">
+    </div>
+    <div class="pickr-hex"><i id="pickrHexPrev"></i><input id="pickrHex" maxlength="7" spellcheck="false"></div>
   </div>
-  <div class="row">
-    <div class="lab"><b>明暗</b><span class="val" id="pickrVVal">100%</span></div>
-    <input type="range" id="pickrV" min="0" max="100" value="100">
+  <!-- ★ v806 · 常用色 + 黑白钉在底部，永远看得见（滚的只有上面那段） -->
+  <div class="pickr-foot">
+    <span class="pk-cap">常用色</span>
+    <div class="pickr-hist" id="pickrHist"></div>
   </div>
-  <div class="row">
-    <div class="lab"><b>饱和度</b><span class="val" id="pickrSVal">100%</span></div>
-    <input type="range" id="pickrS" min="0" max="100" value="100">
-  </div>
-  <div class="pickr-hex"><i id="pickrHexPrev"></i><input id="pickrHex" maxlength="7" spellcheck="false"></div>
-  <div class="pickr-hist" id="pickrHist"></div>
 </div>
 <div class="qm-wm" id="qmWm" aria-hidden="true"></div>
 
@@ -1575,7 +1600,10 @@ ${shadows || "    none"};
   }
 
   function pkPlaceDot(){
-    const R = 105, ang = PK.h * Math.PI / 180, rad = PK.s * R;
+    /* ★ v806 · 半径跟色轮实际宽度走（屏幕矮时色轮会收一档，写死 105 圆点就跑偏了） */
+    const wrap = $("pickrWheelWrap");
+    const R = (wrap && wrap.clientWidth ? wrap.clientWidth : 210) / 2;
+    const ang = PK.h * Math.PI / 180, rad = PK.s * R;
     const dot = $("pickrDot");
     dot.style.left = (R + Math.cos(ang) * rad) + "px";
     dot.style.top = (R + Math.sin(ang) * rad) + "px";
@@ -1596,6 +1624,45 @@ ${shadows || "    none"};
     if (push) pkHistPush(hex);
   }
 
+  /* ★★ v806 · 色盘落位：按「预览区底边 → 底部导航顶边」实测这块可用高度，不再写死 --stage-h。
+     规则只有两条：① 绝不盖住预览 ② 常用色/黑白永远看得见（钉在脚上，滚的是上半段）。
+     屏幕矮就把色轮收一档，宁可轮子小，也不让颜色跑出屏幕。 */
+  function placePicker(){
+    const pk = $("pickr");
+    if (!pk || pk.hidden) return;
+    const vw = window.innerWidth, vh = window.innerHeight;
+    const wide = vw >= 820;                 /* 与上面两栏布局同一个断点 */
+    const stage = document.querySelector(".stage");
+    const tabbar = $("tabbar");
+    let top, bottomLimit;
+    if (wide){
+      /* 桌面两栏：预览在左 46% 且占满整屏高，色盘放到右栏中间、上边留 16 */
+      pk.style.left = "calc(46% + 27%)";
+      top = 16;
+      bottomLimit = vh - 16;
+    } else {
+      pk.style.left = "50%";
+      const stR = (stage && stage.offsetHeight) ? stage.getBoundingClientRect() : null;
+      top = (stR ? Math.round(stR.bottom) : 0) + 8;
+      bottomLimit = (tabbar ? Math.round(tabbar.getBoundingClientRect().top) : vh) - 8;
+    }
+    pk.style.top = top + "px";
+    const avail = Math.max(180, bottomLimit - top);
+    pk.style.maxHeight = avail + "px";
+
+    /* 先按最大色轮量一次，溢出多少就把色轮收多少（下限 128） */
+    pk.style.setProperty("--pk-wheel", "210px");
+    const body = $("pickrBody");
+    const over = body ? body.scrollHeight - body.clientHeight : 0;
+    if (over > 0){
+      const next = Math.max(128, Math.min(210, 210 - over - 2));
+      pk.style.setProperty("--pk-wheel", next + "px");
+    }
+    pkPlaceDot();                            /* 色轮尺寸变了，圆点位置要按新半径重算 */
+  }
+  window.addEventListener("resize", placePicker);
+  window.addEventListener("orientationchange", () => setTimeout(placePicker, 120));
+
   function openPicker(el, hex, onChange){
     PK.onChange = onChange;
     const hsv = hex2hsv(hex);
@@ -1603,6 +1670,7 @@ ${shadows || "    none"};
     drawWheel(); pkHistRender();
     $("pickr").hidden = false;
     pkApply(false);
+    placePicker();                           /* 显示之后才有高度可量 */
   }
   function closePicker(){ $("pickr").hidden = true; PK.onChange = null; }
 
@@ -3309,7 +3377,7 @@ ${shadows || "    none"};
     return { bytes: new TextEncoder().encode(decodeURIComponent(url.slice(i + 1))), mime };
   }
 
-  const TUNER_VER = "v805";
+  const TUNER_VER = "v806";
   function extOfMime(mime){
     if (/jpe?g/i.test(mime || "")) return "jpg";
     if (/webp/i.test(mime || "")) return "webp";
