@@ -1,12 +1,13 @@
 # Bubble Tuner · 气泡调参器
 
+**▶ 在线试玩：https://zyy0463.github.io/bubble-tuner/**（不用装、不用构建，打开就能捏）
+
 一个**纯前端**的聊天气泡设计器：捏形状、调质感、塞素材，最后导出一份 **CSS + JSON + 素材图**，
 拿去任何网页项目里都能用。
 
 不需要构建、不需要框架、不需要联网、不需要账号。双击 `index.html` 就能开工。
 
 ```
-bubble-tuner-oss/
 ├── index.html    ← 工具本体（单文件，无外链、无依赖）
 ├── README.md     ← 你正在看的这份
 ├── CONFIG.md     ← 导出参数逐字段说明
