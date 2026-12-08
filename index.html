@@ -861,6 +861,19 @@
           <div class="lab"><b>色调</b><span class="val" id="imHueVal">0°</span></div>
           <input type="range" id="imHue" min="-180" max="180" value="0">
         </div>
+        <!-- ★★ v813 · 改色（给素材套一层滤镜，保留原图的明暗层次） -->
+        <div class="row">
+          <div class="lab"><b>改色（整体换成这个颜色）</b><span class="val" id="imTintVal">关</span></div>
+          <div class="chip-row">
+            <button class="swatch" id="sw-imTint" type="button" aria-label="改色颜色"></button>
+            <button class="chip" id="imTintOn" type="button">开</button>
+          </div>
+          <div class="lab" style="margin-top:2px"><b>保留明暗</b><span class="val" id="imTintKVal">65</span></div>
+          <input type="range" id="imTintK" min="0" max="100" value="65">
+          <p class="hint">把这张素材整体换成要的颜色（比如黑色颜文字 → 气泡的主题灰）。
+            不是叠一层颜色糊上去——按原图的明暗重新映射：<b>保留明暗 0</b> = 纯平涂一色，
+            越往峰越保留原来的深浅；暗部 = 这个颜色，亮部越越白。改色会加在明暗/饱和度/色调之前。</p>
+        </div>
         <div class="row">
           <div class="lab"><b>素材不透明度</b><span class="val" id="imAVal">100%</span></div>
           <input type="range" id="imA" min="0" max="100" value="100">
@@ -1268,6 +1281,13 @@
         layer.appendChild(el);
       }
       el.classList.toggle("active", it.id === activeId);
+      /* ★ v813 · 改色生效时显示烘焙出来的那张（否则显示原图）；
+         用一个短钥比较，别拿整条 dataURL 反复比。 */
+      const srcVer = (it.tintOn && it.tintSrc) ? ("t:" + (it._tintKey || "")) : ("o:" + String(it.src || "").length);
+      if (el.dataset.srcVer !== srcVer){
+        el.src = (it.tintOn && it.tintSrc) ? it.tintSrc : it.src;
+        el.dataset.srcVer = srcVer;
+      }
       /* ★ v794 · 位置锚到「最近的那条边」并按**像素**记（贴纸会因行数变高而偏移）：
          以前是 x%/y%，气泡一高（1 行→3 行）百分比就带着贴纸往下漂 —— 顶上的爪子离顶更远、
          底下的猫浮上来。改成存「距最近边的像素」，换几行都钉在原地。旧记录没 axpx 就先由 x/y 算一次。 */
@@ -1328,6 +1348,10 @@
       setText("imBriVal", String(it.bri || 0));
       setText("imSatVal", (it.sat == null ? 100 : it.sat) + "%");
       setText("imHueVal", (it.hue || 0) + "°");
+      setText("imTintVal", it.tintOn ? "开" : "关");
+      $("imTintOn").classList.toggle("on", !!it.tintOn);
+      setText("imTintKVal", String(it.tintK == null ? 65 : it.tintK));
+      setRangeFill($("imTintK"));
     } else {
       setText("imXYVal", "—");
       setText("imSizeVal", "—");
@@ -1337,6 +1361,9 @@
       setText("imBriVal", "—");
       setText("imSatVal", "—");
       setText("imHueVal", "—");
+      setText("imTintVal", "—");
+      $("imTintOn").classList.remove("on");
+      setText("imTintKVal", "—");
     }
   }
 
@@ -1788,12 +1815,87 @@ ${shadows || "    none"};
       paintSwatches();
     });
 
+  /* ══════ ★★ v813 · 素材改色（加滤镜，保留明暗）══════
+     她的话：「黑色的颜文字想改成和主题色一样的灰色……黑色不管怎么改都是黑色」「但改色不能改原来的对比度和明暗关系」
+     为什么滤镜做不到：hue-rotate / saturate 都是乘法类，黑色（亮度 0）怎么乘都是黑。
+     这里改成「按原图明暗重新映射」：L = 亮度×k，输出 = 目标色 + (白 - 目标色)×L：
+       k=0 ⇒ 全图就是目标色（纯平涂）；k=1 ⇒ 暗部=目标色、亮部→白，明暗层次一根不丢。
+     颜色/亮度在 canvas 里焙成一张 PNG：预览 = 导出 = 真机，三边同一个结果，接收端不用动。 */
+  function tintDataUrl(it){
+    return new Promise((resolve) => {
+      if (!it || !it.tintOn || !it.tintCol){ if (it){ it.tintSrc = null; it._tintKey = null; } return resolve(null); }
+      const key = it.id + "|" + it.tintCol + "|" + (it.tintK == null ? 65 : it.tintK);
+      if (it._tintKey === key && it.tintSrc) return resolve(it.tintSrc);
+      const im = new Image();
+      im.onload = () => {
+        try{
+          const w = im.naturalWidth || im.width, h = im.naturalHeight || im.height;
+          const k2 = Math.min(1, 900 / Math.max(1, w, h));
+          const c = document.createElement("canvas");
+          c.width = Math.max(1, Math.round(w * k2));
+          c.height = Math.max(1, Math.round(h * k2));
+          const g = c.getContext("2d");
+          g.drawImage(im, 0, 0, c.width, c.height);
+          const img = g.getImageData(0, 0, c.width, c.height);
+          const d = img.data;
+          const rgb0 = hexToRgb(it.tintCol);
+          const kk = Math.max(0, Math.min(100, it.tintK == null ? 65 : it.tintK)) / 100;
+          for (let i = 0; i < d.length; i += 4){
+            if (!d[i + 3]) continue;                       /* 全透明的像素不动 */
+            const L = (0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]) / 255 * kk;
+            d[i]     = Math.round(rgb0[0] + (255 - rgb0[0]) * L);
+            d[i + 1] = Math.round(rgb0[1] + (255 - rgb0[1]) * L);
+            d[i + 2] = Math.round(rgb0[2] + (255 - rgb0[2]) * L);
+          }
+          g.putImageData(img, 0, 0);
+          it.tintSrc = c.toDataURL("image/png");
+          it._tintKey = key;
+          resolve(it.tintSrc);
+        }catch(_){ it.tintSrc = null; it._tintKey = null; resolve(null); }
+      };
+      im.onerror = () => { it.tintSrc = null; it._tintKey = null; resolve(null); };
+      im.src = it.src;
+    });
+  }
+  let tintTimer = 0;
+  function scheduleTint(it){
+    clearTimeout(tintTimer);
+    tintTimer = setTimeout(async () => { await tintDataUrl(it); render(); }, 45);
+  }
+  $("imTintOn").addEventListener("click", () => {
+    const it = activeItem();
+    if (!it){ toast("先选一张素材"); return; }
+    it.tintOn = !it.tintOn;
+    if (it.tintOn && !it.tintCol) it.tintCol = S.fg || "#8b8589";
+    if (it.tintOn) scheduleTint(it);
+    else { it.tintSrc = null; it._tintKey = null; render(); }
+    paintSwatches(); syncLabels();
+  });
+  $("imTintK").addEventListener("input", (e) => {
+    setRangeFill(e.target);
+    const it = activeItem();
+    if (!it) return;
+    it.tintK = +e.target.value;
+    setText("imTintKVal", String(it.tintK));
+    if (it.tintOn) scheduleTint(it);
+  });
+  bindSwatch("sw-imTint",
+    () => { const it = activeItem(); return (it && it.tintCol) || S.fg; },
+    (v) => {
+      const it = activeItem();
+      if (!it) return;
+      it.tintCol = v; it.tintOn = true;
+      scheduleTint(it); paintSwatches(); syncLabels();
+    });
+
   function paintSwatches(){
     const map = { "sw-stageBg": S.stageBg, "sw-bg": S.bg, "sw-lineCol": S.lineCol,
                   "sw-inCol": S.inCol, "sw-shCol": S.shCol, "sw-fgCol": S.fg };
     Object.keys(map).forEach((k) => setStyle($(k), "--sw-c", map[k]));
     const sh = activeShape();
     setStyle($("sw-spCol"), "--sw-c", sh ? sh.color : S.spCol);
+    const it0 = activeItem();
+    setStyle($("sw-imTint"), "--sw-c", (it0 && it0.tintCol) ? it0.tintCol : "#cfc6ca");
   }
 
   /* ══ 预览背景色 ══ */
@@ -2130,7 +2232,10 @@ ${shadows || "    none"};
             c.width = Math.max(1, Math.round(im.width * k));
             c.height = Math.max(1, Math.round(im.height * k));
             c.getContext("2d").drawImage(im, 0, 0, c.width, c.height);
-            resolve(c.toDataURL("image/jpeg", 0.86));
+            /* ★ v813 · 带透明通道的一律留 PNG：以前全部转 JPEG，
+               抠好的透底素材上传完就被压成黑底（改色时整块变色块）。 */
+            const alphaOk = /png|webp|gif|svg/i.test(String(f.type || "")) || /\.(png|webp|gif|svg)$/i.test(String(f.name || ""));
+            resolve(alphaOk ? c.toDataURL("image/png") : c.toDataURL("image/jpeg", 0.86));
           }catch(_){ resolve(raw); }
         };
         im.onerror = () => resolve(raw);
@@ -2150,6 +2255,7 @@ ${shadows || "    none"};
       y: 50 + Math.min(n, 3) * 6,
       size: 22, rot: 0, blur: 0, alpha: 1, blend: false,
       bri: 0, sat: 100, hue: 0,      /* ★ v794 · 明暗 / 饱和度 / 色调 */
+      tintOn: false, tintCol: "", tintK: 65,   /* ★ v813 · 改色（给素材套滤镜） */
     };
     items.push(it);
     activeId = it.id;
@@ -2210,6 +2316,7 @@ ${shadows || "    none"};
     if ($("imBri")) $("imBri").value = it.bri || 0;
     if ($("imSat")) $("imSat").value = (it.sat == null ? 100 : it.sat);
     if ($("imHue")) $("imHue").value = it.hue || 0;
+    if ($("imTintK")) $("imTintK").value = (it.tintK == null ? 65 : it.tintK);
     refreshRangeFill();
     refreshRangeFill();
     render();
@@ -3422,7 +3529,7 @@ ${shadows || "    none"};
     return { bytes: new TextEncoder().encode(decodeURIComponent(url.slice(i + 1))), mime };
   }
 
-  const TUNER_VER = "v812";
+  const TUNER_VER = "v813";
   function extOfMime(mime){
     if (/jpe?g/i.test(mime || "")) return "jpg";
     if (/webp/i.test(mime || "")) return "webp";
@@ -3628,7 +3735,8 @@ ${shadows || "    none"};
 
     /* ① 素材先全部落地成真实字节（优先 PNG）。失败的不写文件、也不留死引用。 */
     const staged = [];
-    for (const it of items) staged.push(await assetBytesOf(it.src));
+    /* ★ v813 · 改色已焙进 PNG：导出的就是改好颜色的那张，别人拿到就能用 */
+    for (const it of items) staged.push(await assetBytesOf((it.tintOn && it.tintSrc) ? it.tintSrc : it.src));
 
     /* ② 参数：一条不落（固定像素 / 贴角锚定 / 调色 / 叠底 / 上下层 / 设计基准） */
     const jsonItems = items.map((it, i) => {
@@ -3647,6 +3755,8 @@ ${shadows || "    none"};
         /* 观感 */
         rot: it.rot, alpha: it.alpha, blur: it.blur, blend: !!it.blend, over: !!it.over,
         bri: it.bri || 0, sat: (it.sat == null ? 100 : it.sat), hue: it.hue || 0,
+        /* ★ v813 · 改色：字节已按这三个参数焙进 PNG，这里只留来源信息（改回去调时看得出） */
+        tint: { on: !!it.tintOn, color: it.tintCol || "", k: (it.tintK == null ? 65 : it.tintK) },
       };
       if (!a) rec.src = it.src;          /* 没打进包：留原地址，别留一个指向空气的 file */
       return rec;
