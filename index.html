@@ -113,20 +113,23 @@
   /* ══ 气泡 ══ */
   .bubble{
     position:relative; z-index:1;
-    width:min(72%, 320px);
-    /* 行数不同气泡该不一样高：一行扁、三行方。
-       之前写死 min-height:88px，把 1 行和 2 行一起顶成同样高度了。 */
-    min-height:var(--pv-min, 76px);
+    /* ★★ v815 · 预览气泡 = 壳里真身的尺寸约束（她：「在我的壳里把制作台的气泡大小高度同步成我之前的约束」）。
+       宽度：274px 是 390 宽手机上 --bubble-max 的实测值
+             （100vw − 两侧各一份 side-pad 16 + 头像 32 + 间距 10 = 390 − 116）。
+       字号/行高/内边距：照抄壳里 .bubble 的 clamp 落地值（12.5px / 1.58 / 13px 17px）。
+       高度：壳里没有 min-height 桩，这里也不再有 —— 两行气泡底下就不会凭空多一行空白。 */
+    width:min(100%, var(--pv-w, 274px));
+    min-height:var(--pv-h, 0px);
     padding:13px 17px;
-    font-size:13.5px; line-height:1.6;
+    font-size:12.5px; line-height:1.58;
     color:#35413A;
     display:flex; align-items:center;
     isolation:isolate;
   }
-  /* 预览行数 → 气泡高度档位（1 行最扁，3 行最方） */
-  .bubble[data-lines="1"]{ --pv-min:52px; }
-  .bubble[data-lines="2"]{ --pv-min:76px; }
-  .bubble[data-lines="3"]{ --pv-min:100px; }
+  /* 预览行数 → 气泡最矮高度的预设（有人喜欢扁、有人喜欢方；拖「气泡最矮高度」滑条可以自定） */
+  .bubble[data-lines="1"]{ --pv-h:52px; }
+  .bubble[data-lines="2"]{ --pv-h:76px; }
+  .bubble[data-lines="3"]{ --pv-h:100px; }
   /* ★ v794 · 镜面：轮廓/形状/素材层整体左右翻转，文字层不跟着翻（否则字是反的）。
      给每一层单独 scaleX(-1)，层内元素自己的 rotate 会一起正确翻转。 */
   /* ★★ v802 · 不翻 .b-fill：它带 filter(blur) 与 box-shadow，加 transform 会提升合成层、
@@ -325,6 +328,7 @@
   }
   .chip.on{ background:var(--pink); border-color:var(--pink); color:#fff; box-shadow:0 4px 12px rgba(224,170,162,.35); }
   .chip:active{ transform:scale(.96); }
+  .chip:disabled{ opacity:.42; cursor:default; box-shadow:none; }
 
   .btn{
     width:100%; padding:11px; border:none; border-radius:12px;
@@ -647,6 +651,17 @@
   <details open>
     <summary>基础形状 · 底色 · 文字<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 6l6 6-6 6"/></svg></summary>
     <div class="body">
+      <!-- ★ v815 · 预览气泡的宽 / 高（她：有人喜欢扁一点，有人喜欢高一点） -->
+      <div class="row">
+        <div class="lab"><b>气泡宽度</b><span class="val" id="pvWVal">274px</span></div>
+        <input type="range" id="pvW" min="180" max="360" value="274">
+      </div>
+      <div class="row">
+        <div class="lab"><b>气泡最矮高度</b><span class="val" id="pvHVal">52px</span></div>
+        <input type="range" id="pvH" min="0" max="180" value="52">
+      </div>
+      <p class="hint">宽度 274px ≈ 一台 390 宽手机里气泡能到的最大宽度；「最矮高度」是字少时的下限 ——
+        喜欢扁就往下拖、喜欢方就往上拖。点顶部「1行 / 2行 / 3行」会把高度换回 52 / 76 / 100 的预设。</p>
       <div class="inline">
         <span class="lab"><b>气泡底色</b></span>
         <button class="swatch" id="sw-bg" type="button" aria-label="气泡底色"></button>
@@ -891,6 +906,16 @@
             <button class="chip on" id="imUnder" type="button">在文字下面</button>
             <button class="chip" id="imOver" type="button">盖在文字上面</button>
           </div>
+        </div>
+        <!-- ★ v815 · 素材之间的上下层（她：波点被另一张素材压住了，想让它到下面去） -->
+        <div class="row">
+          <div class="lab"><b>和多张素材叠在一起时</b><span class="val" id="imOrdVal">1 / 1</span></div>
+          <div class="chip-row">
+            <button class="chip" id="imDown" type="button">移下一层</button>
+            <button class="chip" id="imUp" type="button">移上一层</button>
+          </div>
+          <p class="hint">越靠后越压在上面（左边素材列表里的编号就是这个顺序）。
+            正片叠底的素材如果排在所有普通素材前面，整层会沉到它们下面 —— 点「移下一层」就能钻进底下。</p>
         </div>
       </div>
     </div>
@@ -1238,6 +1263,7 @@
     /* 素材层 */
     syncItemDom();
     if (floatLayer.classList.contains("over") !== !!S.imOver) floatLayer.classList.toggle("over", S.imOver);
+    syncLayerOrder();      /* ★ v815 · 叠底层在普通素材上面还是下面 */
 
     syncLabels();
     paintSwatches();
@@ -1254,6 +1280,28 @@
     it.aby = it.y >= 50 ? "b" : "t";
     it.axpx = Math.round((it.abx === "l" ? it.x / 100 : (100 - it.x) / 100) * bw * 10) / 10;
     it.aypx = Math.round((it.aby === "t" ? it.y / 100 : (100 - it.y) / 100) * bh * 10) / 10;
+  }
+
+  /* ★ v815 · 叠底层压在普通素材上面还是垫在下面：跟着素材列表的顺序走。
+     规则：所有正片叠底素材都排在所有普通素材之前 ⇒ 叠底层沉在下面；否则压在上面。
+     （两层都不能给 z-index —— .b-mul 一给就自成独立组，正片叠底只跟空气混合、失效） */
+  function mulBelowNow(){
+    const fm = items.findIndex(x => x && x.blend);
+    const fp = items.findIndex(x => x && !x.blend);
+    return (fm >= 0 && fp >= 0) ? (fm < fp) : true;
+  }
+  function syncLayerOrder(){
+    if (!mulLayer || !floatLayer || !mulLayer.parentNode) return;
+    const below = mulBelowNow();
+    /* .b-float 平时 z-index:2（盖文字时 4）；要让叠底层压上去，就把 float 降到 0，
+       两层都落进同一层叠放层，再靠 DOM 先后决定 —— 这样两边的 z-index 都还是"干净"的 */
+    setStyle(floatLayer, "zIndex", below ? (S.imOver ? 4 : 2) : 0);
+    const pn = mulLayer.parentNode;
+    if (below){
+      if (floatLayer.previousSibling !== mulLayer) pn.insertBefore(mulLayer, floatLayer);
+    } else {
+      if (mulLayer.previousSibling !== floatLayer) pn.insertBefore(floatLayer, mulLayer);
+    }
   }
 
   function syncItemDom(){
@@ -1339,6 +1387,13 @@
     setStyle($("imgCtl"), "pointerEvents", it ? "auto" : "none");
     setText("imMulVal", it && it.blend ? "开" : "关");
     $("imMul").classList.toggle("on", !!(it && it.blend));
+      /* ★ v815 · 上下层按钮：显示「第几张 / 共几张」，到头就置灰 */
+      if ($("imOrdVal")){
+        const oi = it ? items.findIndex(x => x.id === it.id) : -1;
+        setText("imOrdVal", it ? (oi + 1) + " / " + items.length : "—");
+        if ($("imUp")) $("imUp").disabled = !it || oi < 0 || oi >= items.length - 1;
+        if ($("imDown")) $("imDown").disabled = !it || oi <= 0;
+      }
     if (it){
       setText("imXYVal", it.x + "% / " + it.y + "%");
       setText("imSizeVal", it.size + "%");
@@ -1387,6 +1442,8 @@
     const css = `.bubble{
   position:relative; border-radius:${S.r}px; opacity:${S.allA};
   padding:13px 17px; color:${S.fg};   /* 与预览一致（原来写 14px，高 2px） */
+  max-width:${Math.round(bubble.getBoundingClientRect().width || 274)}px;
+  min-height:${Math.round(parseFloat(getComputedStyle(bubble).minHeight) || 0)}px;   /* 预览里调多高，这里就多高 */
 }
 .bubble .b-fill{                 /* 壳：底/边/内外阴影/背景模糊/边缘雾化 */
   position:absolute; inset:${S.eb > 0 ? (-S.eb)+"px" : "0"};
@@ -1416,7 +1473,9 @@ ${shadows || "    none"};
 .bubble .b-mul{                  /* 正片叠底层：只裁不改色，注意别加 z-index */
   position:absolute; inset:0; border-radius:${S.r}px; overflow:hidden;
 }
-.bubble .b-mul img{ mix-blend-mode:multiply; }` : ""}`;
+.bubble .b-mul img{ mix-blend-mode:multiply; }
+/* 两张素材谁压谁：靠 DOM 先后，不靠 z-index（.b-mul 一给 z-index 正片叠底就失效）。
+   想让叠底层在最下面 → .b-mul 写在 .b-float 前面；想压在上面 → 反过来写。` : ""}`;
     let out = css;
     if (S.mirror){
       const sqOn = !!(S.sq && S.sq.on && S.sq.pts);
@@ -2209,6 +2268,22 @@ ${shadows || "    none"};
   $("imUnder").addEventListener("click", () => setImgLayer(false));
   $("imOver").addEventListener("click", () => setImgLayer(true));
 
+  /* ★ v815 · 移上一层 / 移下一层：就换一下素材列表里的位置（数组顺序 = 叠放顺序） */
+  function moveItem(dir){
+    const it = activeItem();
+    if (!it) return;
+    const i = items.findIndex(x => x.id === it.id);
+    const j = i + dir;
+    if (i < 0 || j < 0 || j >= items.length) return;
+    const t = items[i]; items[i] = items[j]; items[j] = t;
+    renderImgList();
+    render();
+    syncItemControls(it);
+    toast(dir > 0 ? "上移一层" : "下移一层");
+  }
+  $("imUp").addEventListener("click", () => moveItem(1));
+  $("imDown").addEventListener("click", () => moveItem(-1));
+
   /* 正片叠底：换层 → 裁进气泡 → 只和气泡底色相乘 */
   $("imMul").addEventListener("click", () => {
     const it = activeItem();
@@ -2885,9 +2960,40 @@ ${shadows || "    none"};
     [...$("lineSeg").children].forEach(x => x.classList.toggle("on", x === btn));
     const n = +btn.dataset.lines;
     bubble.dataset.lines = n;
+    /* ★ v815 · 换档 ⇒ 高度滑条回到这档的预设（自定过的值就作废，滑条跟着走） */
+    bubble.style.removeProperty("--pv-h");
+    const pv = { 1: 52, 2: 76, 3: 100 }[n] || 0;
+    if ($("pvH")){ $("pvH").value = pv; setText("pvHVal", pv + "px"); }
     render();
     requestAnimationFrame(() => fitPreviewLines(n));
   });
+
+  /* ★ v815 · 预览气泡宽 / 高滑条 */
+  if ($("pvW")){
+    $("pvW").addEventListener("input", () => {
+      const v = +$("pvW").value;
+      setStyle(bubble, "--pv-w", v + "px");
+      setText("pvWVal", v + "px");
+      requestAnimationFrame(() => fitPreviewLines(+bubble.dataset.lines || 1));
+      scheduleRender();
+    });
+    /* 宽度一改，素材的「贴着哪条边多少 px」要按新宽度重算，不然贴纸会相对漂 */
+    $("pvW").addEventListener("change", () => {
+      requestAnimationFrame(() => {
+        const bw = bubble.clientWidth, bh = bubble.clientHeight;
+        items.forEach(it => anchorItem(it, bw, bh));
+        render();
+      });
+    });
+  }
+  if ($("pvH")){
+    $("pvH").addEventListener("input", () => {
+      const v = +$("pvH").value;
+      setStyle(bubble, "--pv-h", v + "px");
+      setText("pvHVal", v + "px");
+      scheduleRender();
+    });
+  }
 
   let fitT = 0;
   window.addEventListener("resize", () => {
@@ -3529,7 +3635,7 @@ ${shadows || "    none"};
     return { bytes: new TextEncoder().encode(decodeURIComponent(url.slice(i + 1))), mime };
   }
 
-  const TUNER_VER = "v813";
+  const TUNER_VER = "v815";
   function extOfMime(mime){
     if (/jpe?g/i.test(mime || "")) return "jpg";
     if (/webp/i.test(mime || "")) return "webp";
