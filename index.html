@@ -118,7 +118,13 @@
              （100vw − 两侧各一份 side-pad 16 + 头像 32 + 间距 10 = 390 − 116）。
        字号/行高/内边距：照抄壳里 .bubble 的 clamp 落地值（12.5px / 1.58 / 13px 17px）。
        高度：壳里没有 min-height 桩，这里也不再有 —— 两行气泡底下就不会凭空多一行空白。 */
-    width:min(100%, var(--pv-w, 274px));
+    /* ★★★ v819 · 宽高默认「自动」，拖了滑条才固定。
+       ① 宽度：`auto` 在 flex 项里 = 按文字收（短句小胶囊、长句到上限），和真机一致；
+          滑条拖了才写 --pv-w（同时把 --pv-max 放开），这时改的是外框宽，不是内边距。
+       ② 高度：默认 0（不撑）。以前默认 52 / 点 1·2·3 行设 52·76·100，
+          气泡被撑高、文字垂直居中，多出来那截就是她说的「文字和气泡之间的边距」。 */
+    width:var(--pv-w, auto);
+    max-width:min(100%, var(--pv-max, 274px));
     min-height:var(--pv-h, 0px);
     padding:13px 17px;
     font-size:12.5px; line-height:1.58;
@@ -127,9 +133,9 @@
     isolation:isolate;
   }
   /* 预览行数 → 气泡最矮高度的预设（有人喜欢扁、有人喜欢方；拖「气泡最矮高度」滑条可以自定） */
-  .bubble[data-lines="1"]{ --pv-h:52px; }
-  .bubble[data-lines="2"]{ --pv-h:76px; }
-  .bubble[data-lines="3"]{ --pv-h:100px; }
+  /* ★★★ v819 · 这三条是「文字和气泡之间多出边距」的真凶：只要 data-lines 是 1/2/3，
+     --pv-h 就被强制设成 52/76/100，气泡被撑高、文字垂直居中 ⇒ 上下多出来那截就是她说的边距。
+     删掉：高度由字数和内边距决定（和真机一致），想撑高只能用「气泡最矮高度」滑条。 */
   /* ★ v794 · 镜面：轮廓/形状/素材层整体左右翻转，文字层不跟着翻（否则字是反的）。
      给每一层单独 scaleX(-1)，层内元素自己的 rotate 会一起正确翻转。 */
   /* ★★ v802 · 不翻 .b-fill：它带 filter(blur) 与 box-shadow，加 transform 会提升合成层、
@@ -653,15 +659,16 @@
     <div class="body">
       <!-- ★ v815 · 预览气泡的宽 / 高（她：有人喜欢扁一点，有人喜欢高一点） -->
       <div class="row">
-        <div class="lab"><b>气泡宽度</b><span class="val" id="pvWVal">274px</span></div>
-        <input type="range" id="pvW" min="180" max="360" value="274">
+        <div class="lab"><b>气泡宽度</b><span class="val" id="pvWVal">自动</span></div>
+        <input type="range" id="pvW" min="0" max="320" value="0">
       </div>
       <div class="row">
-        <div class="lab"><b>气泡最矮高度</b><span class="val" id="pvHVal">52px</span></div>
-        <input type="range" id="pvH" min="0" max="180" value="52">
+        <div class="lab"><b>气泡最矮高度</b><span class="val" id="pvHVal">自动</span></div>
+        <input type="range" id="pvH" min="0" max="120" value="0">
       </div>
-      <p class="hint">宽度 274px ≈ 一台 390 宽手机里气泡能到的最大宽度；「最矮高度」是字少时的下限 ——
-        喜欢扁就往下拖、喜欢方就往上拖。点顶部「1行 / 2行 / 3行」会把高度换回 52 / 76 / 100 的预设。</p>
+      <p class="hint">两个都默认<b>自动</b>：宽度跟着文字走（短句就是小胶囊，长句最多 274px，≈ 一台 390 宽手机里气泡能到的最大宽），
+        高度跟着内容走、一点多余空隙都没有。想固定成某个尺寸再拖 —— 拖宽度是<b>改外框</b>（文字重新排版），
+        拖高度是给字少的气泡加一道下限。点顶部「1行 / 2行 / 3行」只换示范文案长度，不再动高度。</p>
       <div class="inline">
         <span class="lab"><b>气泡底色</b></span>
         <button class="swatch" id="sw-bg" type="button" aria-label="气泡底色"></button>
@@ -1439,11 +1446,17 @@
       S.hi ? `    inset 0 1px 0 rgba(255,255,255,.62),\n    inset 0 -1px 0 rgba(255,255,255,.22)` : null,
     ].filter(Boolean).join(",\n");
 
+    /* ★ v819 · 上限不能取「当前实测宽」：短句气泡只有 122 宽，写进 css 别人那条就永远长不过 122。
+       取设计宽（滑条值 / 默认 274）与设计高度（滑条值 / 默认 0）才对。 */
+    const pvWv = parseFloat(getComputedStyle(bubble).getPropertyValue("--pv-w")) || 0;
+    const pvHv = parseFloat(getComputedStyle(bubble).getPropertyValue("--pv-h")) || 0;
+    const desW = Math.round(pvWv || 274);
+    const desH = Math.round(pvHv || 0);
     const css = `.bubble{
   position:relative; border-radius:${S.r}px; opacity:${S.allA};
   padding:13px 17px; color:${S.fg};   /* 与预览一致（原来写 14px，高 2px） */
-  max-width:${Math.round(bubble.getBoundingClientRect().width || 274)}px;
-  min-height:${Math.round(parseFloat(getComputedStyle(bubble).minHeight) || 0)}px;   /* 预览里调多高，这里就多高 */
+  max-width:${desW}px;
+  min-height:${desH}px;   /* 预览里定死多高，这里就多高；自动时为 0（跟着文字走） */
 }
 .bubble .b-fill{                 /* 壳：底/边/内外阴影/背景模糊/边缘雾化 */
   position:absolute; inset:${S.eb > 0 ? (-S.eb)+"px" : "0"};
@@ -2960,20 +2973,28 @@ ${shadows || "    none"};
     [...$("lineSeg").children].forEach(x => x.classList.toggle("on", x === btn));
     const n = +btn.dataset.lines;
     bubble.dataset.lines = n;
-    /* ★ v815 · 换档 ⇒ 高度滑条回到这档的预设（自定过的值就作废，滑条跟着走） */
-    bubble.style.removeProperty("--pv-h");
-    const pv = { 1: 52, 2: 76, 3: 100 }[n] || 0;
-    if ($("pvH")){ $("pvH").value = pv; setText("pvHVal", pv + "px"); }
+    /* ★ v819 · 换档只换示范文案的长度，不再碰高度。
+       以前这里会把 --pv-h 设成 52/76/100 ⇒ 每换一档气泡就被撑高，看着像「上下边距变大」。 */
     render();
     requestAnimationFrame(() => fitPreviewLines(n));
   });
 
   /* ★ v815 · 预览气泡宽 / 高滑条 */
   if ($("pvW")){
+    /* ★ v819 · 0 = 自动（清掉变量，宽度回到按文字收）；>0 才固定宽，并把上限放开 */
+    const applyPvW = (v) => {
+      if (!v){
+        bubble.style.removeProperty("--pv-w");
+        bubble.style.removeProperty("--pv-max");
+        setText("pvWVal", "自动");
+      } else {
+        setStyle(bubble, "--pv-w", v + "px");
+        setStyle(bubble, "--pv-max", "100%");
+        setText("pvWVal", v + "px");
+      }
+    };
     $("pvW").addEventListener("input", () => {
-      const v = +$("pvW").value;
-      setStyle(bubble, "--pv-w", v + "px");
-      setText("pvWVal", v + "px");
+      applyPvW(+$("pvW").value);
       requestAnimationFrame(() => fitPreviewLines(+bubble.dataset.lines || 1));
       scheduleRender();
     });
@@ -2987,10 +3008,11 @@ ${shadows || "    none"};
     });
   }
   if ($("pvH")){
+    /* ★ v819 · 0 = 自动（不撑）；>0 才给「字少时的高度下限」 */
     $("pvH").addEventListener("input", () => {
       const v = +$("pvH").value;
-      setStyle(bubble, "--pv-h", v + "px");
-      setText("pvHVal", v + "px");
+      if (!v){ bubble.style.removeProperty("--pv-h"); setText("pvHVal", "自动"); }
+      else { setStyle(bubble, "--pv-h", v + "px"); setText("pvHVal", v + "px"); }
       scheduleRender();
     });
   }
@@ -3635,7 +3657,7 @@ ${shadows || "    none"};
     return { bytes: new TextEncoder().encode(decodeURIComponent(url.slice(i + 1))), mime };
   }
 
-  const TUNER_VER = "v818";
+  const TUNER_VER = "v819";
   function extOfMime(mime){
     if (/jpe?g/i.test(mime || "")) return "jpg";
     if (/webp/i.test(mime || "")) return "webp";
@@ -3896,7 +3918,10 @@ ${shadows || "    none"};
 
     /* 设计基准：所有「固定像素」都按这份预览气泡的实测宽高换算 */
     const br0 = bubble.getBoundingClientRect();
-    const bw0 = br0.width || 320, bh0 = br0.height || 60;
+    /* ★ v819 · 设计宽取「滑条值 / 默认 274」，不取当前实测宽：
+       短句气泡只有 122 宽，拿它当设计基准，导出的预览页和 refW 都会被写死成 122。 */
+    const _pvW = parseFloat(getComputedStyle(bubble).getPropertyValue("--pv-w")) || 0;
+    const bw0 = _pvW || 274 || br0.width || 320, bh0 = br0.height || 60;
 
     /* ① 素材先全部落地成真实字节（优先 PNG）。失败的不写文件、也不留死引用。 */
     const staged = [];
@@ -3954,7 +3979,7 @@ ${shadows || "    none"};
       /* ★★ v802 · 盒模型：内边距 + 三档最小高度 + 字号行高。缺了这些，别人照着复刻出来会扁一截 */
       box: {
         pad: csBox.padding || "13px 17px",
-        minH: [52, 76, 100],
+        minH: [0, 0, 0],
         fs: parseFloat(csBox.fontSize) || 13.5,
         lh: parseFloat(csBox.lineHeight) || 21.6,
       },
