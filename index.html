@@ -1455,7 +1455,7 @@ ${shadows || "    none"};
   backdrop-filter:${S.backBlur > 0 ? `blur(${S.backBlur}px)` : "none"};${S.eb > 0 ? `
   filter:blur(${S.eb}px);` : ""}
 }
-.bubble .b-text{ position:relative; z-index:3; opacity:${S.fgA}; }
+.bubble .b-text{ position:relative; z-index:3; opacity:${S.fgA}; overflow-wrap:break-word; }   /* v818 · 多行：长英文/链接不撑破气泡 */
 .bubble .b-deco{                /* 形状色块层：不裁剪，能露到气泡外 */
   position:absolute; inset:0; z-index:1; pointer-events:none;
 }
@@ -3635,7 +3635,7 @@ ${shadows || "    none"};
     return { bytes: new TextEncoder().encode(decodeURIComponent(url.slice(i + 1))), mime };
   }
 
-  const TUNER_VER = "v815";
+  const TUNER_VER = "v818";
   function extOfMime(mime){
     if (/jpe?g/i.test(mime || "")) return "jpg";
     if (/webp/i.test(mime || "")) return "webp";
@@ -3756,25 +3756,76 @@ ${shadows || "    none"};
     return h;
   }
 
+  /* ★★★ v818 · 导出页排成「1 行 / 2 行 / 3 行（+ 导出时那段原文案）」四条。
+     她的话：「导出参数的时候你是不是没有把两行或者三行预览的效果代码放进去啊，那这个预览有什么用呢？
+     你最好是把多行的效果代码也放进去，就是让别人拿到这个代码就可以直接用上预览页的效果。」
+     四条用的是**同一份 bubble.css、同一个气泡结构**，只是文案长度不同 ⇒
+     一眼能看出「换行数从 1 行到 3 行，贴纸的大小和贴边距离都不跟着变」。
+     ★ 行数由页面自己量（Range.getClientRects），不写死 —— 免得又出现「标着 2 行实际 3 行」。 */
+  const DEMO_TEXTS = [
+    "在的，我在呀。",
+    "今天走了好多路，回来的时候天已经黑了，路上还下了一点小雨。",
+    "刚把外卖拿上来，商家忘了给筷子，只能等室友回来分我一副，顺便一起吃。"
+  ];
   function buildPreviewHtml(data, css, stamp){
     const bg = data.style.stageBg || "#fbf6f8";
     const when = stamp || String(data.exportAt).replace("T", " ").slice(0, 16);
     /* ★ v800 · 预览气泡按导出时的设计宽（data.ref.w）铺，别写死 340px：
        宽度一变，轮廓、素材的固定像素、内边距全都会跟着走样 */
     const pw = Math.max(180, Math.min(440, (data.ref && data.ref.w) || 340));
+    const cases = DEMO_TEXTS.map((t) => ({ t: t, pre: "" }));
+    /* 她导出时那段文案也放进去（看得见原样），但跟示例撞了就不要再重复一条 */
+    const own = String(data.text || "").trim();
+    if (own && !DEMO_TEXTS.some((t) => t.trim() === own)) cases.push({ t: own, pre: "导出时那段文案 · " });
+    const demos = cases.map((c, i) => {
+      const one = Object.assign({}, data, { text: c.t });
+      return '  <section class="demo">\n' +
+        '    <div class="cap"><i>' + (i + 1) + '</i><span data-pre>' + (c.pre || '') +
+          '</span><span data-ln>…</span></div>\n' +
+        '    ' + buildBubbleMarkup(one) + '\n' +
+        '  </section>';
+    }).join("\n");
     return '<!DOCTYPE html>\n<html lang="zh">\n<head>\n<meta charset="utf-8">\n' +
       '<meta name="viewport" content="width=device-width,initial-scale=1">\n' +
       '<title>气泡预览 · ' + when + '</title>\n' +
       '<style>\n' + css + '\n</style>\n' +
       '<style>\n' +
       '*{box-sizing:border-box;margin:0;padding:0}\n' +
-      'body{min-height:100vh;display:flex;align-items:center;justify-content:center;background:' + bg + ';' +
-      'font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;padding:28px}\n' +
-      '.wrap{width:min(92vw,' + pw + 'px)}\n' +
-      '.wrap .bubble{width:100%;min-height:' + Math.max(36, Math.round(pw * 0.16)) + 'px}\n' +
-      '.note{position:fixed;left:0;right:0;bottom:10px;text-align:center;font-size:11px;color:#9a8f95}\n' +
-      '</style>\n</head>\n<body>\n<div class="wrap">' + buildBubbleMarkup(data) + '</div>\n' +
-      '<div class="note">气泡调参器导出 · ' + when + '</div>\n</body>\n</html>';
+      'body{min-height:100vh;background:' + bg + ';' +
+      'font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;' +
+      'padding:26px 16px 58px;display:flex;flex-direction:column;align-items:center;gap:22px}\n' +
+      '.head{width:min(94vw,' + pw + 'px);font-size:11.5px;line-height:1.75;color:#9a8f95}\n' +
+      '.head b{color:#5c525a;font-size:12.5px}\n' +
+      '.demo{width:min(94vw,' + pw + 'px);display:flex;flex-direction:column;gap:7px}\n' +
+      '.demo .cap{display:flex;align-items:center;gap:6px;font-size:11px;color:#a49aa1}\n' +
+      '.demo .cap i{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;' +
+      'border-radius:50%;background:#fff;border:1px solid rgba(0,0,0,.06);font-style:normal;font-size:10px}\n' +
+      '.demo .bubble{width:fit-content;max-width:100%}\n' +
+      '.note{width:min(94vw,' + pw + 'px);margin-top:2px;font-size:11px;line-height:1.75;color:#a49aa1}\n' +
+      '</style>\n</head>\n<body>\n' +
+      '<div class="head"><b>气泡预览 · ' + when + '</b><br>' +
+      '下面几条是<b>同一个气泡</b>（同一份 bubble.css、同一套素材位置），只是文案越来越长 —— ' +
+      '换行数从 1 行到 3 行，贴纸的大小和贴边距离都不跟着变。</div>\n' +
+      demos + '\n' +
+      '<div class="note">气泡高矮 = 上下内边距 × 2 + 行高 × 行数，不需要 min-height；' +
+      '贴纸用 wpx 固定像素 + axpx/aypx 贴角锚定，所以 2 行 3 行也不会漂。<br>' +
+      'HTML 直接抄上面任意一条 &lt;div class="bubble"&gt;…&lt;/div&gt;，样式引 bubble.css 就行。</div>\n' +
+      '<script>\n' +
+      '(function(){\n' +
+      '  function measure(){\n' +
+      "    document.querySelectorAll('.demo').forEach(function(sec){\n" +
+      "      var tx = sec.querySelector('.b-text'); if (!tx) return;\n" +
+      '      var r = document.createRange(); r.selectNodeContents(tx);\n' +
+      '      var n = r.getClientRects().length || 1;\n' +
+      "      var lab = sec.querySelector('[data-ln]');\n" +
+      "      if (lab) lab.textContent = n + ' 行';\n" +
+      '    });\n' +
+      '  }\n' +
+      '  if (document.fonts && document.fonts.ready) document.fonts.ready.then(measure);\n' +
+      "  window.addEventListener('load', measure);\n" +
+      '})();\n' +
+      '<\/script>\n' +
+      '</body>\n</html>';
   }
 
   function readmeTxt(stamp){
@@ -3785,13 +3836,21 @@ ${shadows || "    none"};
       "  bubble.css            样式代码（直接照抄，或当外链样式引进去）",
       "  bubble.json           全部参数：颜色 / 圆角 / 边框 / 内外阴影 / 雾化 / 轮廓 / 形状 / 素材 / 镜面",
       "  assets/               素材图，按 asset-01.png、asset-02.png 命名",
-      "  bubble-preview.html   双击就能看效果（样式读 bubble.css，图读 assets/）",
+      "  bubble-preview.html   双击就能看效果：同一个气泡排成 1 / 2 / 3 行（+ 你导出时那段文案）",
       "  README.txt            本文件",
       "",
       "【怎么用（三步）】",
       "  1) bubble.css 引进来；页面结构照 bubble-preview.html 里那一小块 <div class=\"bubble\">…</div> 抄",
       "  2) 气泡的宽高由你自己的布局决定，里面的元素不用改（比例都标好了）",
       "  3) 素材放 assets/ 里，路径按 json 的 items[i].file 写，别改名",
+      "",
+      "【多行（2 行 / 3 行）怎么用】",
+      "  · 不用另写代码：气泡高矮 = 上下内边距 × 2 + 行高 × 行数，文字自己换行就变高。",
+      "  · bubble.css 里的 .bubble .b-text 带了 overflow-wrap:break-word，长英文/链接不会撑破气泡。",
+      "  · 别给 .bubble 加 min-height 去「撑高度」：文字是贴顶排的，撑出来的那截全落在文字底下，",
+      "      看起来就是底部凭空多一行空白。",
+      "  · 贴纸是 wpx 固定像素 + axpx/aypx 贴角锚定 ⇒ 2 行 3 行时大小和贴边距离都不变。",
+      "  · bubble-preview.html 就是同一个气泡排成 1 / 2 / 3 行（行数由页面自己量，标签不会名不副实）。",
       "",
       "【素材怎么摆（要点）】",
       "  · items[i].wpx   = 固定像素宽。气泡随文字变宽时，贴纸不会跟着放大（推荐用这个，别用 size%）",
