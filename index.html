@@ -1498,28 +1498,73 @@ ${shadows || "    none"};
     el.value = v;
     el.dispatchEvent(new Event("input", { bubbles: true }));
   }
+  /* ★★ v807 · 先判方向，再决定要不要动值（治「上下滚页面时误触滑条」）
+     v806 是「按下就接管、按下就写值」 ⇒ 手指从滑条上起手想滚页面，页面一边滚、颜色一边跟着变。
+     现在按下只记账、一个字不改：
+       · 竖着走够 8px，或页面已经滚了 ⇒ 这是一次滚动：立刻放手，滚动照常，值不变；
+       · 横着走够 8px 且明显比竖的多 ⇒ 才锁成「拖滑条」，这时才 preventDefault + 抓指针 + 改值；
+       · 松手时几乎没动（<6px 且 <400ms）＝ 点了一下 ⇒ 按点的位置取（和原生一致）。
+     preventDefault 只用来压掉原生拖动，实测它不会挡掉滚动（竖滑 120px 页照滚 105px）。
+     鼠标不接管，仍走原生。 */
+  const SLD = { el: null, pid: null, x0: 0, y0: 0, sy0: 0, lock: false, t0: 0, v0: null };
+  const SLD_LOCK = 8, SLD_TAP = 6;
+  function slideAbort(){
+    slideOn = false; SLD.el = null; SLD.pid = null; SLD.lock = false;
+    document.documentElement.style.removeProperty("-webkit-user-select");
+  }
   document.addEventListener("pointerdown", (e) => {
     const el = e.target;
     if (!el || el.type !== "range" || e.pointerType === "mouse") return;
-    e.preventDefault();                 /* 拦住原生拖动，否则它和我们的写值会互相抢 */
-    slideOn = true; slideEl = el; slidePid = e.pointerId;
-    document.documentElement.style.setProperty("-webkit-user-select", "none");
-    try { el.setPointerCapture(e.pointerId); } catch (_) {}
-    lastRenderAt = 0;                   /* 按下第一下立刻出效果 */
-    slideSet(el, e.clientX);
+    e.preventDefault();                       /* 压掉原生拖动（避免和我们的写值互抢） */
+    SLD.el = el; SLD.pid = e.pointerId; SLD.lock = false;
+    SLD.x0 = e.clientX; SLD.y0 = e.clientY;
+    SLD.sy0 = window.scrollY; SLD.t0 = performance.now();
+    SLD.v0 = el.value;
+    slideOn = false;                          /* 还没决定是拖还是滚 ⇒ 扫不会跟着动 */
+    /* ★★★ 真凶：`preventDefault()` 压不住原生 range 拖动 —— 按下那一下原生就把值跳到手指位置了（实测 22→15）。
+       用 microtask 在**本轮绘制之前**把它改回去：用户看不到闪，后面方向判定再决定要不要真的动。 */
+    queueMicrotask(() => {
+      if (SLD.el === el && SLD.v0 != null && el.value !== SLD.v0){
+        el.value = SLD.v0;
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    });
   }, true);
   document.addEventListener("pointermove", (e) => {
-    if (!slideOn || e.pointerId !== slidePid) return;
+    if (!SLD.el || e.pointerId !== SLD.pid) return;
+    const dx = e.clientX - SLD.x0, dy = e.clientY - SLD.y0;
+    if (!SLD.lock){
+      if (Math.abs(window.scrollY - SLD.sy0) > 2 ||
+          (Math.abs(dy) >= SLD_LOCK && Math.abs(dy) >= Math.abs(dx))){
+        /* 竖着走＝在滚页面 ⇒ 把值顽固钉回按下前那个，一直钉到松手 */
+        if (SLD.v0 != null && SLD.el.value !== SLD.v0){
+          SLD.el.value = SLD.v0;
+          SLD.el.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        slideAbort(); return;
+      }
+      if (Math.abs(dx) >= SLD_LOCK && Math.abs(dx) > Math.abs(dy) * 1.5){
+        SLD.lock = true; slideOn = true;
+        document.documentElement.style.setProperty("-webkit-user-select", "none");
+        try { SLD.el.setPointerCapture(e.pointerId); } catch (_) {}
+      } else return;
+    }
     e.preventDefault();
-    slideSet(slideEl, e.clientX);
-  }, true);
+    lastRenderAt = 0;                         /* 锁定的第一下立刻出效果 */
+    slideSet(SLD.el, e.clientX);
+  }, { capture: true, passive: false });
   function slideEnd(e){
-    if (!slideOn || (e && slidePid != null && e.pointerId !== slidePid)) return;
-    const el = slideEl;
-    slideOn = false; slideEl = null; slidePid = null;
-    document.documentElement.style.removeProperty("-webkit-user-select");
-    try { el.releasePointerCapture(e.pointerId); } catch (_) {}
-    el.dispatchEvent(new Event("change", { bubbles: true }));
+    if (SLD.pid != null && e.pointerId !== SLD.pid) return;
+    const el = SLD.el, lock = SLD.lock, t0 = SLD.t0, x0 = SLD.x0, y0 = SLD.y0;
+    const moved = Math.hypot((e.clientX || 0) - x0, (e.clientY || 0) - y0);
+    const isUp = e.type === "pointerup";
+    try { if (el) el.releasePointerCapture(e.pointerId); } catch (_) {}
+    slideAbort();
+    if (!el) return;
+    if (isUp && !lock && moved < SLD_TAP && performance.now() - t0 < 400){
+      slideSet(el, e.clientX);                /* 点了一下：按点的位置取，和原生一致 */
+    }
+    if (isUp) el.dispatchEvent(new Event("change", { bubbles: true }));
   }
   document.addEventListener("pointerup", slideEnd, true);
   document.addEventListener("pointercancel", slideEnd, true);
@@ -3377,7 +3422,7 @@ ${shadows || "    none"};
     return { bytes: new TextEncoder().encode(decodeURIComponent(url.slice(i + 1))), mime };
   }
 
-  const TUNER_VER = "v806";
+  const TUNER_VER = "v807";
   function extOfMime(mime){
     if (/jpe?g/i.test(mime || "")) return "jpg";
     if (/webp/i.test(mime || "")) return "webp";
